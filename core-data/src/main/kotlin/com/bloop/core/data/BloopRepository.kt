@@ -12,14 +12,14 @@ data class AnalyticsSnapshot(
     val days: Int = 7,
     val focusByDay: Map<String, Int> = emptyMap(),
     val waterByDay: Map<String, Int> = emptyMap(),
-    val notifByDay: Map<String, DailyNotifStats> = emptyMap(),
+    val habitsByDay: Map<String, Int> = emptyMap(),
     val moodCounts: Map<String, Int> = emptyMap(),
     val totalFocusMinutes: Int = 0,
     val totalWaterGlasses: Int = 0,
-    val totalNotifications: Int = 0,
-    val totalBlocked: Int = 0,
+    val totalHabitChecks: Int = 0,
     val avgFocusPerDay: Int = 0,
     val avgWaterPerDay: Float = 0f,
+    val avgHabitsPerDay: Float = 0f,
     val bestDayKey: String = ""
 )
 
@@ -32,8 +32,12 @@ data class BloopDashboardSnapshot(
     val quickNotes: List<QuickNoteRecord> = emptyList(),
     val recentMoods: List<MoodRecord> = emptyList(),
     val weeklyWater: Map<String, Int> = emptyMap(),
-    val todayNotifStats: DailyNotifStats = DailyNotifStats(todayKey())
-)
+    val habits: List<HabitRecord> = emptyList(),
+    val todayDoneHabitIds: Set<Long> = emptySet(),
+    val habitStreaks: Map<Long, Int> = emptyMap()
+) {
+    val todayHabitsDone: Int get() = habits.count { it.id in todayDoneHabitIds }
+}
 
 fun todayKey(date: LocalDate = LocalDate.now()): String =
     date.format(DateTimeFormatter.ISO_LOCAL_DATE)
@@ -50,7 +54,7 @@ fun computeStreakDays(sortedDescDayKeys: List<String>, today: LocalDate = LocalD
 }
 
 /**
- * Single source of truth uniting BloopStore (settings) + BloopDatabase (history/garden/notes).
+ * Single source of truth uniting BloopStore (settings) + BloopDatabase (history/garden/habits/notes).
  */
 class BloopRepository(
     val store: BloopStore,
@@ -77,6 +81,12 @@ class BloopRepository(
         val key = todayKey(today)
         val weekKeys = (6 downTo 0).map { todayKey(today.minusDays(it.toLong())) }
         val focusDays = db.getDistinctFocusDays()
+        val habits = db.getHabits()
+        val doneToday = db.getDoneHabitIdsForDay(key)
+        val habitDays = db.getHabitDaysMap()
+        val streaks = habits.associate { h ->
+            h.id to computeStreakDays(habitDays[h.id].orEmpty(), today)
+        }
         _snapshot.value = BloopDashboardSnapshot(
             todayDayKey = key,
             todayWaterGlasses = db.getTodayWaterGlasses(key),
@@ -86,17 +96,10 @@ class BloopRepository(
             quickNotes = db.getQuickNotes(),
             recentMoods = db.getRecentMoods(30),
             weeklyWater = db.getHydrationByDay(weekKeys),
-            todayNotifStats = db.getNotifStatsByDay(listOf(key))[key] ?: DailyNotifStats(key)
+            habits = habits,
+            todayDoneHabitIds = doneToday,
+            habitStreaks = streaks
         )
-    }
-
-    fun recordNotificationStat(column: String) {
-        runCatching {
-            db.incrementNotifStat(todayKey(), column)
-            val key = todayKey()
-            val updated = db.getNotifStatsByDay(listOf(key))[key] ?: DailyNotifStats(key)
-            _snapshot.value = _snapshot.value.copy(todayNotifStats = updated)
-        }
     }
 
     fun buildAnalytics(days: Int = 7): AnalyticsSnapshot {
@@ -105,25 +108,24 @@ class BloopRepository(
         val keys = (safeDays - 1 downTo 0).map { todayKey(today.minusDays(it.toLong())) }
         val focusMap = db.getFocusMinutesByDay(keys)
         val waterMap = db.getHydrationByDay(keys)
-        val notifMap = db.getNotifStatsByDay(keys)
+        val habitsMap = db.getHabitChecksByDay(keys)
         val moodCounts = db.getMoodCountsSince(keys)
         val totalFocus = focusMap.values.sum()
         val totalWater = waterMap.values.sum()
-        val totalNotif = notifMap.values.sumOf { it.totalReceived }
-        val totalBlocked = notifMap.values.sumOf { it.blocked }
+        val totalHabits = habitsMap.values.sum()
         val bestDay = focusMap.maxByOrNull { it.value }?.takeIf { it.value > 0 }?.key.orEmpty()
         return AnalyticsSnapshot(
             days = safeDays,
             focusByDay = focusMap,
             waterByDay = waterMap,
-            notifByDay = notifMap,
+            habitsByDay = habitsMap,
             moodCounts = moodCounts,
             totalFocusMinutes = totalFocus,
             totalWaterGlasses = totalWater,
-            totalNotifications = totalNotif,
-            totalBlocked = totalBlocked,
+            totalHabitChecks = totalHabits,
             avgFocusPerDay = totalFocus / safeDays,
             avgWaterPerDay = totalWater.toFloat() / safeDays,
+            avgHabitsPerDay = totalHabits.toFloat() / safeDays,
             bestDayKey = bestDay
         )
     }
@@ -158,7 +160,7 @@ class BloopRepository(
             FocusSessionRecord(
                 startedAtMs = startedAtMs,
                 durationMinutes = durationMinutes.coerceAtLeast(1),
-                label = label.ifBlank { "Focus" },
+                label = label,
                 completed = true,
                 dayKey = day
             )
@@ -166,7 +168,7 @@ class BloopRepository(
         db.insertFlower(
             GardenFlowerRecord(
                 flowerKindId = flowerKindId,
-                label = label.ifBlank { "Focus" },
+                label = label,
                 focusMinutes = durationMinutes.coerceAtLeast(1),
                 plantedAtMs = System.currentTimeMillis(),
                 dayKey = day
@@ -198,31 +200,46 @@ class BloopRepository(
         refreshSnapshot()
     }
 
+    fun addHabit(title: String, emoji: String = "✦") {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        db.insertHabit(clean, emoji)
+        refreshSnapshot()
+    }
+
+    fun toggleHabit(id: Long, done: Boolean) {
+        db.toggleHabitDone(id, todayKey(), done)
+        refreshSnapshot()
+    }
+
+    fun deleteHabit(id: Long) {
+        db.deleteHabit(id)
+        refreshSnapshot()
+    }
+
     fun exportBackupJson(): String {
         val bundle = BloopBackupBundle(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAtMs = System.currentTimeMillis(),
             settings = store.current,
             flowers = db.getRecentFlowers(2000),
             focusSessions = db.getAllFocusSessions(5000),
             hydrationLogs = db.getAllHydration(10000),
             moodLogs = db.getRecentMoods(5000),
-            quickNotes = db.getQuickNotes(2000)
+            quickNotes = db.getQuickNotes(2000),
+            habits = db.getHabits(),
+            habitLogs = db.getAllHabitLogs(5000)
         )
         return backupJson.encodeToString(bundle)
     }
 
     fun importBackupJson(rawJson: String): Result<Int> = runCatching {
-        require(rawJson.length <= MAX_BACKUP_CHARS) { "Backup file exceeds 5 MB limit." }
+        require(rawJson.length <= 2_500_000) { "Backup file too large" }
         val bundle = backupJson.decodeFromString<BloopBackupBundle>(rawJson)
-        require(bundle.schemaVersion in 1..1) { "Unsupported backup schema v${bundle.schemaVersion}." }
-        db.replaceAllFromBackup(bundle)
         store.replace(bundle.settings)
+        db.replaceAllFromBackup(bundle)
         refreshSnapshot()
-        bundle.flowers.size + bundle.focusSessions.size + bundle.hydrationLogs.size + bundle.quickNotes.size
-    }
-
-    companion object {
-        private const val MAX_BACKUP_CHARS = 5_000_000
+        bundle.flowers.size + bundle.focusSessions.size + bundle.hydrationLogs.size +
+            bundle.quickNotes.size + bundle.habits.size
     }
 }

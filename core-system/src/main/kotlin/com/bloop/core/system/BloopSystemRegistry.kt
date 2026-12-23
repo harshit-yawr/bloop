@@ -11,12 +11,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
- * Process-safe lazy registry so system services (NotificationListener, Accessibility, Overlay, Tile,
- * AlarmReceiver) share the exact same live event bus, repository, and sprite cache even if spun up cold.
+ * Process-safe lazy registry so overlay services, QS Tile, AlarmReceiver, and Compose app
+ * share one live event bus, repository, ambient sound engine, media bridge, and sprite cache.
  */
 class BloopSystemHub(context: Context) {
     val appContext: Context = context.applicationContext
@@ -31,9 +29,20 @@ class BloopSystemHub(context: Context) {
     val calendarReader = CalendarReader(appContext)
     val weatherClient = WeatherClient()
     val mediaBridge = MediaBridge(appContext, eventBus)
-    val timerEngine = FocusTimerEngine(repository, eventBus, soundAndHaptics, scope)
+    val ambientEngine = AmbientSoundEngine(store) { mode ->
+        eventBus.setAmbientSound(mode)
+    }
+    val timerEngine = FocusTimerEngine(
+        repository = repository,
+        eventBus = eventBus,
+        soundAndHaptics = soundAndHaptics,
+        scope = scope,
+        onSleepTimerFinished = {
+            mediaBridge.pause()
+            ambientEngine.stop()
+        }
+    )
 
-    @Volatile var canDisplayNotifications: (() -> Boolean)? = null
     @Volatile var onScreenStateChanged: ((Boolean) -> Unit)? = null
     @Volatile var onSummonToggleRequested: (() -> Unit)? = null
     @Volatile var onOverlayRefreshRequested: (() -> Unit)? = null
@@ -55,9 +64,6 @@ class BloopSystemHub(context: Context) {
     }
 
     init {
-        scope.launch {
-            store.settings.map { it.priority }.distinctUntilChanged().collect { eventBus.setPriority(it) }
-        }
         deviceMonitor.start()
         refreshContext()
         startMinuteHousekeeper()

@@ -14,18 +14,19 @@ import kotlinx.coroutines.launch
 import java.time.LocalTime
 
 /**
- * Exact deadline-based Focus Timer (Countdown + Open-ended Stopwatch, survives restarts via BloopStore),
- * Doze-resilient Water Reminder scheduler (AlarmManager.setAndAllowWhileIdle),
- * and 1-minute Guided Breathing runner.
+ * Deadline-based Focus Timer (Countdown, Stopwatch & optional Pomodoro auto-cycle),
+ * Media/Ambient Sleep Timer, Doze-resilient Water Reminder, and 1-minute Breathing Guide.
  */
 class FocusTimerEngine(
     private val repository: BloopRepository,
     private val eventBus: IslandEventBus,
     private val soundAndHaptics: BloopSoundAndHaptics,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onSleepTimerFinished: () -> Unit = {}
 ) {
     private var tickJob: Job? = null
     private var breathJob: Job? = null
+    private var sleepJob: Job? = null
     private var lastStartedAtMs: Long = 0L
 
     init {
@@ -44,7 +45,9 @@ class FocusTimerEngine(
                         isStopwatch = true,
                         label = f.activeLabel.ifBlank { "Stopwatch" },
                         elapsedSeconds = f.stopwatchAccumulatedSeconds,
-                        startedAtMs = lastStartedAtMs
+                        startedAtMs = lastStartedAtMs,
+                        pomodoroPhase = "FOCUS",
+                        pomodoroCycleIndex = f.pomodoroCycleCount
                     )
                 )
             }
@@ -60,17 +63,19 @@ class FocusTimerEngine(
                         isStopwatch = false,
                         label = f.activeLabel,
                         remainingSeconds = f.pausedRemainingSeconds,
-                        totalSeconds = f.activeTotalSeconds.coerceAtLeast(f.pausedRemainingSeconds)
+                        totalSeconds = f.activeTotalSeconds.coerceAtLeast(f.pausedRemainingSeconds),
+                        pomodoroPhase = f.pomodoroPhase,
+                        pomodoroCycleIndex = f.pomodoroCycleCount
                     )
                 )
             }
             f.activeEndEpochMs > now && f.activeTotalSeconds > 0 -> startLoop()
-            f.activeEndEpochMs > 0L -> finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel)
+            f.activeEndEpochMs > 0L -> finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel, f.pomodoroPhase)
         }
         evaluateWaterDue()
     }
 
-    fun start(minutes: Int, label: String = "Focus") {
+    fun start(minutes: Int, label: String = "Focus", phase: String = "FOCUS") {
         val safeMin = minutes.coerceIn(1, 240)
         val now = System.currentTimeMillis()
         lastStartedAtMs = now
@@ -85,12 +90,19 @@ class FocusTimerEngine(
                     stopwatchAccumulatedSeconds = 0,
                     activeLabel = label.ifBlank { "Focus" },
                     pausedRemainingSeconds = 0,
-                    isPaused = false
+                    isPaused = false,
+                    pomodoroPhase = phase
                 )
             )
         }
         soundAndHaptics.playSnap()
         startLoop()
+    }
+
+    fun startPomodoro() {
+        val f = repository.store.current.focus
+        repository.store.update { it.copy(focus = it.focus.copy(pomodoroEnabled = true, pomodoroCycleCount = 0)) }
+        start(f.defaultMinutes.coerceIn(5, 90), "Focus 1/4", phase = "FOCUS")
     }
 
     fun startStopwatch(label: String = "Stopwatch") {
@@ -106,7 +118,8 @@ class FocusTimerEngine(
                     stopwatchAccumulatedSeconds = 0,
                     activeLabel = label.ifBlank { "Stopwatch" },
                     pausedRemainingSeconds = 0,
-                    isPaused = false
+                    isPaused = false,
+                    pomodoroPhase = "FOCUS"
                 )
             )
         }
@@ -121,23 +134,15 @@ class FocusTimerEngine(
             if (!f.isPaused && f.stopwatchStartEpochMs > 0L) {
                 val elapsed = f.stopwatchAccumulatedSeconds + ((now - f.stopwatchStartEpochMs) / 1000L).toInt().coerceAtLeast(0)
                 repository.store.update { s ->
-                    s.copy(
-                        focus = s.focus.copy(
-                            isPaused = true,
-                            stopwatchStartEpochMs = 0L,
-                            stopwatchAccumulatedSeconds = elapsed
-                        )
-                    )
+                    s.copy(focus = s.focus.copy(isPaused = true, stopwatchStartEpochMs = 0L, stopwatchAccumulatedSeconds = elapsed))
                 }
                 tickJob?.cancel()
                 eventBus.setTimer(
                     FocusTimerSnapshot(
-                        isRunning = true,
-                        isPaused = true,
-                        isStopwatch = true,
+                        isRunning = true, isPaused = true, isStopwatch = true,
                         label = f.activeLabel.ifBlank { "Stopwatch" },
-                        elapsedSeconds = elapsed,
-                        startedAtMs = lastStartedAtMs
+                        elapsedSeconds = elapsed, startedAtMs = lastStartedAtMs,
+                        pomodoroPhase = "FOCUS", pomodoroCycleIndex = f.pomodoroCycleCount
                     )
                 )
             } else if (f.isPaused) {
@@ -159,13 +164,11 @@ class FocusTimerEngine(
             tickJob?.cancel()
             eventBus.setTimer(
                 FocusTimerSnapshot(
-                    isRunning = true,
-                    isPaused = true,
-                    isStopwatch = false,
-                    label = f.activeLabel,
-                    remainingSeconds = rem,
+                    isRunning = true, isPaused = true, isStopwatch = false,
+                    label = f.activeLabel, remainingSeconds = rem,
                     totalSeconds = f.activeTotalSeconds.coerceAtLeast(rem),
-                    startedAtMs = lastStartedAtMs
+                    startedAtMs = lastStartedAtMs,
+                    pomodoroPhase = f.pomodoroPhase, pomodoroCycleIndex = f.pomodoroCycleCount
                 )
             )
         } else {
@@ -188,7 +191,7 @@ class FocusTimerEngine(
                 s.copy(focus = s.focus.copy(pausedRemainingSeconds = rem, activeTotalSeconds = maxOf(s.focus.activeTotalSeconds, rem)))
             }
             eventBus.setTimer(
-                FocusTimerSnapshot(true, true, false, f.activeLabel, rem, 0, maxOf(f.activeTotalSeconds, rem), lastStartedAtMs)
+                FocusTimerSnapshot(true, true, false, f.activeLabel, rem, 0, maxOf(f.activeTotalSeconds, rem), lastStartedAtMs, f.pomodoroPhase, f.pomodoroCycleCount)
             )
         } else if (f.activeEndEpochMs > 0L) {
             val nextEnd = f.activeEndEpochMs + deltaSec * 1000L
@@ -210,7 +213,8 @@ class FocusTimerEngine(
                     stopwatchStartEpochMs = 0L,
                     stopwatchAccumulatedSeconds = 0,
                     pausedRemainingSeconds = 0,
-                    isPaused = false
+                    isPaused = false,
+                    pomodoroPhase = "FOCUS"
                 )
             )
         }
@@ -228,7 +232,7 @@ class FocusTimerEngine(
         } else {
             (f.activeTotalSeconds / 60).coerceAtLeast(1)
         }
-        finishTimer(min, f.activeLabel)
+        finishTimer(min, f.activeLabel, f.pomodoroPhase)
     }
 
     private fun startLoop() {
@@ -242,12 +246,10 @@ class FocusTimerEngine(
                     val elapsed = f.stopwatchAccumulatedSeconds + ((now - f.stopwatchStartEpochMs) / 1000L).toInt().coerceAtLeast(0)
                     eventBus.setTimer(
                         FocusTimerSnapshot(
-                            isRunning = true,
-                            isPaused = false,
-                            isStopwatch = true,
+                            isRunning = true, isPaused = false, isStopwatch = true,
                             label = f.activeLabel.ifBlank { "Stopwatch" },
-                            elapsedSeconds = elapsed,
-                            startedAtMs = lastStartedAtMs
+                            elapsedSeconds = elapsed, startedAtMs = lastStartedAtMs,
+                            pomodoroPhase = "FOCUS", pomodoroCycleIndex = f.pomodoroCycleCount
                         )
                     )
                     delay(1000L)
@@ -255,19 +257,17 @@ class FocusTimerEngine(
                     if (f.isPaused || f.activeEndEpochMs <= 0L) break
                     val remMs = f.activeEndEpochMs - now
                     if (remMs <= 0L) {
-                        finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel)
+                        finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel, f.pomodoroPhase)
                         break
                     }
                     val remSec = ((remMs + 999L) / 1000L).toInt()
                     eventBus.setTimer(
                         FocusTimerSnapshot(
-                            isRunning = true,
-                            isPaused = false,
-                            isStopwatch = false,
-                            label = f.activeLabel,
-                            remainingSeconds = remSec,
+                            isRunning = true, isPaused = false, isStopwatch = false,
+                            label = f.activeLabel, remainingSeconds = remSec,
                             totalSeconds = f.activeTotalSeconds.coerceAtLeast(remSec),
-                            startedAtMs = lastStartedAtMs
+                            startedAtMs = lastStartedAtMs,
+                            pomodoroPhase = f.pomodoroPhase, pomodoroCycleIndex = f.pomodoroCycleCount
                         )
                     )
                     delay(1000L)
@@ -276,9 +276,31 @@ class FocusTimerEngine(
         }
     }
 
-    private fun finishTimer(durationMinutes: Int, label: String) {
+    private fun finishTimer(durationMinutes: Int, label: String, phase: String) {
         tickJob?.cancel()
-        val flower = GardenFlowerKind.fromFocusMinutes(durationMinutes)
+        val f = repository.store.current.focus
+        val wasFocus = phase == "FOCUS"
+        if (wasFocus) {
+            val flower = GardenFlowerKind.fromFocusMinutes(durationMinutes)
+            repository.completeFocusSession(
+                startedAtMs = if (lastStartedAtMs > 0) lastStartedAtMs else System.currentTimeMillis() - durationMinutes * 60_000L,
+                durationMinutes = durationMinutes,
+                label = label,
+                flowerKindId = flower.id
+            )
+            eventBus.triggerCelebration(3000L)
+            soundAndHaptics.playBloom()
+        } else {
+            soundAndHaptics.playSnap()
+        }
+
+        if (f.pomodoroEnabled) {
+            val next = nextPomodoroStep(phase, f.pomodoroCycleCount, f.defaultMinutes, f.shortBreakMinutes, f.longBreakMinutes)
+            repository.store.update { it.copy(focus = it.focus.copy(pomodoroCycleCount = next.nextCycleIndex)) }
+            start(next.minutes, next.label, next.phase)
+            return
+        }
+
         repository.store.update { s ->
             s.copy(
                 focus = s.focus.copy(
@@ -288,19 +310,38 @@ class FocusTimerEngine(
                     stopwatchStartEpochMs = 0L,
                     stopwatchAccumulatedSeconds = 0,
                     pausedRemainingSeconds = 0,
-                    isPaused = false
+                    isPaused = false,
+                    pomodoroPhase = "FOCUS"
                 )
             )
         }
-        repository.completeFocusSession(
-            startedAtMs = if (lastStartedAtMs > 0) lastStartedAtMs else System.currentTimeMillis() - durationMinutes * 60_000L,
-            durationMinutes = durationMinutes,
-            label = label,
-            flowerKindId = flower.id
-        )
         eventBus.setTimer(FocusTimerSnapshot())
-        eventBus.triggerCelebration(3000L)
-        soundAndHaptics.playBloom()
+    }
+
+    // === Sleep Timer (auto-pauses media & stops ambient soundscapes) ===
+    fun startSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        val totalSec = minutes.coerceIn(1, 180) * 60
+        val endMs = System.currentTimeMillis() + totalSec * 1000L
+        sleepJob = scope.launch {
+            while (isActive) {
+                val remSec = ((endMs - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+                if (remSec <= 0) {
+                    eventBus.setSleepTimer(SleepTimerSnapshot())
+                    onSleepTimerFinished()
+                    soundAndHaptics.playTick()
+                    break
+                }
+                eventBus.setSleepTimer(SleepTimerSnapshot(isRunning = true, remainingSeconds = remSec, totalSeconds = totalSec))
+                delay(1000L)
+            }
+        }
+        soundAndHaptics.playTick()
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        eventBus.setSleepTimer(SleepTimerSnapshot())
     }
 
     fun confirmWater() {
@@ -389,5 +430,32 @@ class FocusTimerEngine(
     fun stopBreathing() {
         breathJob?.cancel()
         eventBus.setBreathing(BreathingSnapshot())
+    }
+
+    data class PomodoroStep(
+        val phase: String,
+        val minutes: Int,
+        val label: String,
+        val nextCycleIndex: Int
+    )
+
+    companion object {
+        /** Pure state machine helper for unit testing Pomodoro transitions. */
+        fun nextPomodoroStep(
+            currentPhase: String,
+            currentCycleIndex: Int,
+            focusMinutes: Int = 25,
+            shortBreakMinutes: Int = 5,
+            longBreakMinutes: Int = 15
+        ): PomodoroStep = when (currentPhase) {
+            "FOCUS" -> {
+                if (currentCycleIndex >= 3) {
+                    PomodoroStep("LONG_BREAK", longBreakMinutes.coerceIn(5, 60), "Long Break", 0)
+                } else {
+                    PomodoroStep("SHORT_BREAK", shortBreakMinutes.coerceIn(1, 30), "Short Break", currentCycleIndex + 1)
+                }
+            }
+            else -> PomodoroStep("FOCUS", focusMinutes.coerceIn(1, 180), "Focus ${currentCycleIndex + 1}/4", currentCycleIndex)
+        }
     }
 }

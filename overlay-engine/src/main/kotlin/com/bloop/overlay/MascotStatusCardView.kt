@@ -9,6 +9,7 @@ import android.view.View
 import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.bloop.core.data.AmbientSoundMode
 import com.bloop.core.data.PetViewMode
 import com.bloop.core.design.BloopColors
 import com.bloop.core.design.BloopTypefaces
@@ -17,9 +18,8 @@ import com.bloop.core.system.IslandState
 
 /**
  * Pure Android View status card anchored above the summoned Bloop mascot.
- * Supports BOTH:
- * - COMPACT: sleek single-row pill ("24:59", "↑ 03:42", "♪ Song", "Sip?")
- * - NORMAL: expanded control card with live progress bar & direct Pause/Finish/Prev/Next/Drank!
+ * Supports BOTH COMPACT pill and NORMAL interactive control card for Focus/Stopwatch/Break,
+ * Breathing, Playing Music, Ambient Soundscapes, Sleep Timer, and Water nudges.
  * Zero Jetpack Compose dependencies.
  */
 class MascotStatusCardView(
@@ -39,14 +39,20 @@ class MascotStatusCardView(
 
     fun bind(state: IslandState, mode: PetViewMode) {
         val kind = when {
+            state.breathing.active -> "breathe"
             state.timer.isRunning -> "focus"
             state.media?.isPlaying == true -> "music"
+            state.ambientSound != AmbientSoundMode.OFF -> "ambient"
+            state.sleepTimer.isRunning -> "sleep"
             state.waterDue -> "water"
             else -> "none"
         }
         val sig = when (kind) {
-            "focus" -> "$mode|f|${state.timer.isStopwatch}|${state.timer.isPaused}|${state.timer.formatted()}|${(state.timer.progress01 * 20).toInt()}"
+            "breathe" -> "$mode|b|${state.breathing.phase}|${state.breathing.cycleIndex}"
+            "focus" -> "$mode|f|${state.timer.pomodoroPhase}|${state.timer.isStopwatch}|${state.timer.isPaused}|${state.timer.formatted()}|${(state.timer.progress01 * 20).toInt()}"
             "music" -> "$mode|m|${state.media?.title}|${state.media?.artist}|${state.media?.isPlaying}"
+            "ambient" -> "$mode|a|${state.ambientSound}"
+            "sleep" -> "$mode|s|${state.sleepTimer.compactFormatted()}"
             "water" -> "$mode|w|${hub.repository.snapshot.value.todayWaterGlasses}"
             else -> "none"
         }
@@ -67,15 +73,20 @@ class MascotStatusCardView(
         onSizeChanged()
     }
 
+    private fun accentFor(state: IslandState, kind: String): Int = when (kind) {
+        "breathe" -> BloopColors.HYDRATE_SKY_NIGHT
+        "focus" -> if (state.timer.isBreak) BloopColors.GLOW_AMBER else BloopColors.FOCUS_MINT_BRIGHT
+        "music" -> state.media?.accentColor ?: BloopColors.NIGHT_ACCENT_VIOLET
+        "ambient" -> BloopColors.FOCUS_MINT
+        "sleep" -> BloopColors.NIGHT_ACCENT_VIOLET
+        else -> BloopColors.HYDRATE_SKY_NIGHT
+    }
+
     private fun buildCompact(state: IslandState, kind: String) {
         val padH = (9 * dp).toInt()
         val padV = (4 * dp).toInt()
         setPadding(padH, padV, padH, padV)
-        val accent = when (kind) {
-            "focus" -> BloopColors.FOCUS_MINT_BRIGHT
-            "music" -> BloopColors.NIGHT_ACCENT_VIOLET
-            else -> BloopColors.HYDRATE_SKY_NIGHT
-        }
+        val accent = accentFor(state, kind)
         background = GradientDrawable().apply {
             setColor(0xEE0B0C11.toInt())
             cornerRadius = 16 * dp
@@ -87,23 +98,25 @@ class MascotStatusCardView(
             gravity = Gravity.CENTER_VERTICAL
             setOnClickListener { onToggleViewMode(PetViewMode.NORMAL) }
         }
-        val dot = View(context).apply {
+        row.addView(View(context).apply {
             val sz = (6 * dp).toInt()
             layoutParams = LayoutParams(sz, sz).apply { marginEnd = (5 * dp).toInt() }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(accent)
             }
-        }
-        row.addView(dot)
+        })
 
         val label = when (kind) {
+            "breathe" -> state.breathing.phase.label
             "focus" -> {
                 val prefix = if (state.timer.isStopwatch) "↑ " else ""
                 val pause = if (state.timer.isPaused) " ❚❚" else ""
                 "$prefix${state.timer.compactFormatted()}$pause"
             }
             "music" -> "♪ ${state.media?.title?.take(14).orEmpty()}"
+            "ambient" -> "≈ ${state.ambientSound.label}"
+            "sleep" -> "☾ ${state.sleepTimer.compactFormatted()}"
             else -> "Sip?"
         }
         row.addView(TextView(context).apply {
@@ -121,25 +134,27 @@ class MascotStatusCardView(
         val padH = (12 * dp).toInt()
         val padV = (10 * dp).toInt()
         setPadding(padH, padV, padH, padV)
-        val accent = when (kind) {
-            "focus" -> BloopColors.FOCUS_MINT_BRIGHT
-            "music" -> state.media?.accentColor ?: BloopColors.NIGHT_ACCENT_VIOLET
-            else -> BloopColors.HYDRATE_SKY_NIGHT
-        }
+        val accent = accentFor(state, kind)
         background = GradientDrawable().apply {
             setColor(0xF50B0C11.toInt())
             cornerRadius = 20 * dp
             setStroke((1.1f * dp).toInt().coerceAtLeast(1), BloopColors.withAlpha(accent, 0.50f))
         }
 
-        // Header row with title + Compact collapse button
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleText = when (kind) {
-            "focus" -> if (state.timer.isStopwatch) "FOCUS · STOPWATCH" else "FOCUS · TIMER"
+            "breathe" -> "BREATHING"
+            "focus" -> when {
+                state.timer.isBreak -> "POMODORO BREAK"
+                state.timer.isStopwatch -> "FOCUS · STOPWATCH"
+                else -> "FOCUS · TIMER"
+            }
             "music" -> "NOW PLAYING"
+            "ambient" -> "AMBIENT SOUND"
+            "sleep" -> "SLEEP TIMER"
             else -> "HYDRATION"
         }
         topRow.addView(TextView(context).apply {
@@ -160,64 +175,54 @@ class MascotStatusCardView(
         addView(topRow)
 
         when (kind) {
+            "breathe" -> {
+                addView(TextView(context).apply {
+                    text = state.breathing.phase.label
+                    setTextColor(Color.WHITE)
+                    textSize = 18f
+                    typeface = BloopTypefaces.fredokaBold(context)
+                })
+                addView(TextView(context).apply {
+                    text = "Cycle ${state.breathing.cycleIndex + 1} of ${state.breathing.totalCycles}"
+                    setTextColor(BloopColors.ISLAND_TEXT_MUTED)
+                    textSize = 10.5f
+                    typeface = BloopTypefaces.montserratMedium(context)
+                })
+                val btns = makeButtonRow()
+                btns.addView(makeBtn("Stop", 0x26FFFFFF, Color.WHITE) { hub.timerEngine.stopBreathing() },
+                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                addView(btns)
+            }
             "focus" -> {
                 addView(TextView(context).apply {
                     text = state.timer.formatted()
                     setTextColor(Color.WHITE)
                     textSize = 22f
                     typeface = BloopTypefaces.fredokaBold(context)
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = (2 * dp).toInt()
-                    }
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (2 * dp).toInt() }
                 })
-                // Progress bar
-                val track = View(context).apply {
-                    background = GradientDrawable().apply {
-                        setColor(0x24FFFFFF)
-                        cornerRadius = 3 * dp
-                    }
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (4 * dp).toInt()).apply {
-                        topMargin = (4 * dp).toInt()
-                    }
-                }
                 val barWrap = LinearLayout(context).apply {
                     orientation = HORIZONTAL
-                    background = GradientDrawable().apply {
-                        setColor(0x24FFFFFF)
-                        cornerRadius = 3 * dp
-                    }
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (4.5f * dp).toInt()).apply {
-                        topMargin = (4 * dp).toInt()
-                    }
+                    background = GradientDrawable().apply { setColor(0x24FFFFFF); cornerRadius = 3 * dp }
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (4.5f * dp).toInt()).apply { topMargin = (4 * dp).toInt() }
                 }
                 val frac = state.timer.progress01.coerceIn(0.04f, 1f)
                 barWrap.addView(View(context).apply {
-                    background = GradientDrawable().apply {
-                        setColor(accent)
-                        cornerRadius = 3 * dp
-                    }
+                    background = GradientDrawable().apply { setColor(accent); cornerRadius = 3 * dp }
                     layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, frac)
                 })
-                if (frac < 0.99f) {
-                    barWrap.addView(View(context).apply {
-                        layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f - frac)
-                    })
-                }
+                if (frac < 0.99f) barWrap.addView(View(context).apply { layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f - frac) })
                 addView(barWrap)
 
                 val btns = makeButtonRow()
                 btns.addView(makeBtn(if (state.timer.isPaused) "Resume" else "Pause", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
                     hub.timerEngine.pauseOrResume()
                 }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() })
-                btns.addView(makeBtn("Finish", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.30f), BloopColors.FOCUS_MINT_BRIGHT) {
+                btns.addView(makeBtn("Finish", BloopColors.withAlpha(accent, 0.28f), accent) {
                     hub.timerEngine.completeNow()
                 }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() })
-                btns.addView(makeBtn("×", 0x22FFFFFF, BloopColors.ISLAND_TEXT_MUTED) {
-                    hub.timerEngine.cancel()
-                })
+                btns.addView(makeBtn("×", 0x22FFFFFF, BloopColors.ISLAND_TEXT_MUTED) { hub.timerEngine.cancel() })
                 addView(btns)
-                @Suppress("UNUSED_VARIABLE")
-                val unused = track
             }
             "music" -> {
                 val m = state.media
@@ -228,9 +233,7 @@ class MascotStatusCardView(
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = BloopTypefaces.fredokaBold(context)
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = (3 * dp).toInt()
-                    }
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (3 * dp).toInt() }
                 })
                 addView(TextView(context).apply {
                     text = m?.artist.orEmpty()
@@ -250,6 +253,42 @@ class MascotStatusCardView(
                     LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                 addView(btns)
             }
+            "ambient" -> {
+                addView(TextView(context).apply {
+                    text = state.ambientSound.label
+                    setTextColor(Color.WHITE)
+                    textSize = 16f
+                    typeface = BloopTypefaces.fredokaBold(context)
+                })
+                addView(TextView(context).apply {
+                    text = state.ambientSound.tagline
+                    setTextColor(BloopColors.ISLAND_TEXT_MUTED)
+                    textSize = 10.2f
+                    typeface = BloopTypefaces.montserratMedium(context)
+                })
+                val btns = makeButtonRow()
+                btns.addView(makeBtn("Stop Sound", 0x26FFFFFF, Color.WHITE) { hub.ambientEngine.stop() },
+                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                addView(btns)
+            }
+            "sleep" -> {
+                addView(TextView(context).apply {
+                    text = state.sleepTimer.compactFormatted()
+                    setTextColor(Color.WHITE)
+                    textSize = 20f
+                    typeface = BloopTypefaces.fredokaBold(context)
+                })
+                addView(TextView(context).apply {
+                    text = "Auto-pauses music & soundscape"
+                    setTextColor(BloopColors.ISLAND_TEXT_MUTED)
+                    textSize = 10f
+                    typeface = BloopTypefaces.montserratMedium(context)
+                })
+                val btns = makeButtonRow()
+                btns.addView(makeBtn("Cancel Timer", 0x26FFFFFF, Color.WHITE) { hub.timerEngine.cancelSleepTimer() },
+                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                addView(btns)
+            }
             else -> {
                 val snap = hub.repository.snapshot.value
                 val goal = hub.repository.store.current.water.dailyGoalGlasses
@@ -258,9 +297,7 @@ class MascotStatusCardView(
                     setTextColor(Color.WHITE)
                     textSize = 13f
                     typeface = BloopTypefaces.fredokaBold(context)
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = (3 * dp).toInt()
-                    }
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (3 * dp).toInt() }
                 })
                 addView(TextView(context).apply {
                     text = "${snap.todayWaterGlasses} / $goal glasses today"
@@ -283,9 +320,7 @@ class MascotStatusCardView(
     private fun makeButtonRow(): LinearLayout = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = (8 * dp).toInt()
-        }
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (8 * dp).toInt() }
     }
 
     private fun makeBtn(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView = TextView(context).apply {
@@ -294,10 +329,7 @@ class MascotStatusCardView(
         textSize = 10.2f
         gravity = Gravity.CENTER
         typeface = BloopTypefaces.montserratBold(context)
-        background = GradientDrawable().apply {
-            setColor(bg)
-            cornerRadius = 12 * dp
-        }
+        background = GradientDrawable().apply { setColor(bg); cornerRadius = 12 * dp }
         setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
         setOnClickListener { onClick() }
     }

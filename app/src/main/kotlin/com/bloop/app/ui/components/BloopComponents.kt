@@ -60,8 +60,8 @@ import kotlin.math.sin
 
 enum class AppTab(val label: String, val icon: BloopPixelIcon) {
     HOME("Home", BloopPixelIcon.HOME),
-    DECK("Deck", BloopPixelIcon.DECK),
     DAY("Day", BloopPixelIcon.CLOCK),
+    ISLAND("Island", BloopPixelIcon.DECK),
     GARDEN("Garden", BloopPixelIcon.GARDEN),
     STUDIO("Studio", BloopPixelIcon.STUDIO)
 }

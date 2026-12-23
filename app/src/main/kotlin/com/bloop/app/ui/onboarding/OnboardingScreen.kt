@@ -56,7 +56,7 @@ fun OnboardingScreen(
         Text("Meet Bloop", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = pal.inkPrimary)
         Spacer(Modifier.height(4.dp))
         Text(
-            "Your cozy pixel Dynamic Island, command deck, and screen companion. Everything stays on your phone.",
+            "Your cozy pixel Dynamic Island, ambient focus companion, and floating screen pet. Zero notification interception — everything stays on your phone.",
             fontFamily = MontserratFontFamily,
             fontSize = 13.5.sp,
             color = pal.inkMuted,
@@ -65,8 +65,8 @@ fun OnboardingScreen(
         Spacer(Modifier.height(20.dp))
 
         PermissionRowCard(
-            title = "Notification Access",
-            subtitle = "Powers live chats, inline reply, Gmail Tier 1 triage, OTP copy, calls, and deliveries. Never leaves your phone.",
+            title = "Music Control Access (Optional)",
+            subtitle = "Required by Android solely to control Spotify, YT Music & podcasts with album art. Bloop never reads, hides, or blocks your notifications.",
             granted = permissions.notificationListener,
             buttonLabel = "Enable"
         ) { PermissionHelper.openNotificationListenerSettings(ctx) }

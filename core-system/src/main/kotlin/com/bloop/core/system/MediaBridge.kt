@@ -79,6 +79,10 @@ class MediaBridge(
         }
     }
 
+    fun pause() {
+        runCatching { activeController()?.transportControls?.pause() }
+    }
+
     fun next() {
         runCatching { activeController()?.transportControls?.skipToNext() }
     }

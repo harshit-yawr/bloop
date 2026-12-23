@@ -98,10 +98,12 @@ class LiquidPillRenderer {
         val palette = settings.waterPalette
         val playing = settings.reactiveWater && (previewMusic || state?.media?.isPlaying == true)
         val focus = settings.reactiveWater && state?.timer?.isRunning == true && !state.timer.isPaused
+        val ambient = settings.reactiveWater && state?.ambientSound != null && state.ambientSound != com.bloop.core.data.AmbientSoundMode.OFF
         val charging = settings.reactiveWater && state?.device?.isCharging == true
         val targetSpeed = when {
             playing -> 1.19f
             focus -> 0.46f
+            ambient -> 0.72f
             charging -> 1.12f
             else -> 0.88f
         }

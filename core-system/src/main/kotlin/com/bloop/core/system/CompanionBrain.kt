@@ -1,5 +1,6 @@
 package com.bloop.core.system
 
+import com.bloop.core.data.AmbientSoundMode
 import com.bloop.core.data.BloopSettings
 import com.bloop.core.data.PersonalityMode
 import com.bloop.core.design.WeatherCondition
@@ -7,8 +8,8 @@ import com.bloop.sprites.MascotState
 import java.time.LocalTime
 
 /**
- * Rich autonomous resolver translating phone signals, battery, schedule, weather, time of day,
- * and Bloop's 8 personalities into 28 animated pixel states.
+ * Autonomous mood resolver translating focus, breaks, music, ambient soundscapes,
+ * battery, schedule, weather, time of day, and personality into 28 animated pixel states.
  */
 object CompanionBrain {
     fun isInSleepWindow(
@@ -37,47 +38,49 @@ object CompanionBrain {
         if (nowMs < state.lastCelebrationUntilMs) return MascotState.HAPPY_JUMP
         if (nowMs < state.lastWaterSipUntilMs) return MascotState.DRINK_WATER
 
-        // High-priority live phone events
-        if (state.activeCall != null || state.activeAlarm != null) return MascotState.CALL_RING
-        if (state.activeOtp != null) return MascotState.OTP_SPARKLE
         if (state.device.lastChargeBurstMs > 0 && nowMs - state.device.lastChargeBurstMs < 3500L) {
             return MascotState.CHARGE_ZAP
         }
 
-        // A manual nap overrides background activities without stopping them.
+        // Manual nap overrides calm background moods without cancelling timers/music.
         if (forcedNap) return MascotState.SLEEP_BUBBLE
 
-        // Low-battery tired mood (when not charging!)
         if (!state.device.isCharging && state.device.batteryPercent <= 15) {
             return MascotState.BATTERY_LOW
         }
 
-        // Body-double focus timer
+        // Body-double focus / break session
         if (state.timer.isRunning && !state.timer.isPaused && settings.focus.bodyDoubleOnIsland) {
-            return MascotState.WORK_LAPTOP
+            return if (state.timer.isBreak) MascotState.TEA_SIP else MascotState.WORK_LAPTOP
         }
 
-        // Music bopping (Playful dances!) — live music beats passive water nudge!
+        // Live music beats passive water nudge!
         if (state.media?.isPlaying == true) {
             return if (settings.personality == PersonalityMode.PLAYFUL) MascotState.DANCE_PARTY else MascotState.MUSIC_BOP
         }
 
-        // Persistent water nudge (only when calm/no active music!)
+        // Sleep timer gently puts Bloop in cozy sleepy mode when unwinding
+        if (state.sleepTimer.isRunning && state.media?.isPlaying != true && state.ambientSound != AmbientSoundMode.OFF) {
+            return MascotState.SLEEP_BUBBLE
+        }
+
+        // Cozy ambient soundscape reactions!
+        when (state.ambientSound) {
+            AmbientSoundMode.RAIN -> return MascotState.RAIN_UMBRELLA
+            AmbientSoundMode.CAMPFIRE -> return MascotState.TEA_SIP
+            AmbientSoundMode.BROWN_NOISE -> return MascotState.READ_BOOK
+            AmbientSoundMode.WIND -> return MascotState.SHY_PEEK
+            AmbientSoundMode.OFF -> Unit
+        }
+
         if (state.waterDue && settings.water.persistentPrompt) {
             return MascotState.WATER_NUDGE
         }
 
-        // Recent comms waves
-        val topChat = state.chats.firstOrNull()
-        if (topChat != null && nowMs - topChat.timestampMs < 8_000L) return MascotState.MSG_WAVE
-        val topMail = state.emails.firstOrNull()
-        if (topMail != null && nowMs - topMail.timestampMs < 8_000L) return MascotState.MAIL_PEEK
-
-        // Walking override (summoned pet roam)
         if (isWalkingRight == true) return MascotState.WALK_RIGHT
         if (isWalkingRight == false) return MascotState.WALK_LEFT
 
-        // Active calendar block body-double!
+        // Active calendar block body-double
         val title = state.currentBlock?.title?.lowercase().orEmpty()
         if (title.isNotEmpty()) {
             when {
@@ -95,23 +98,19 @@ object CompanionBrain {
             }
         }
 
-        // Sleep schedule
         val nowMin = nowTime.hour * 60 + nowTime.minute
         if (settings.sleep.enabled && isInSleepWindow(nowMin, settings.sleep.bedtimeMinutes, settings.sleep.wakeMinutes)) {
             return MascotState.SLEEP_BUBBLE
         }
 
-        // Live rain / storm umbrella
         if (state.sky.weather == WeatherCondition.RAIN || state.sky.weather == WeatherCondition.STORM) {
             return MascotState.RAIN_UMBRELLA
         }
 
-        // Steady charging indicator when calm (still respects sleep window above!)
         if (state.device.isCharging) {
             return MascotState.CHARGE_ZAP
         }
 
-        // Cozy personality & time-of-day charm
         return when {
             settings.personality == PersonalityMode.BOOKWORM && nowTime.hour in 15..22 -> MascotState.READ_BOOK
             settings.personality == PersonalityMode.SHY -> MascotState.SHY_PEEK

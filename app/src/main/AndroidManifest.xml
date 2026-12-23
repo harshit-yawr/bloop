@@ -2,8 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="com.bloop.guard.BIND" />
-    <queries><package android:name="com.bloop.guard" /></queries>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -40,6 +38,26 @@
             </intent-filter>
         </activity>
 
+        <!-- Headless Share-to-Notes (from any app) + bloop:// automation deep-link router -->
+        <activity
+            android:name=".ShareReceiverActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.Bloop.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bloop" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name="com.bloop.overlay.InlineReplyActivity"
             android:excludeFromRecents="true"
@@ -47,10 +65,11 @@
             android:theme="@style/Theme.Bloop.Translucent"
             android:windowSoftInputMode="stateVisible|adjustResize" />
 
+        <!-- Passive MediaSession listener only — never reads, hides, cancels, or alters notifications. -->
         <service
             android:name="com.bloop.core.system.BloopNotificationListener"
             android:exported="true"
-            android:label="Bloop Super-Deck"
+            android:label="Bloop Music Controls"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:stopWithTask="false">
             <intent-filter>
@@ -92,6 +111,44 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <service
+            android:name="com.bloop.overlay.FocusBloopTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_monochrome"
+            android:label="Focus 25m"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.bloop.overlay.AmbientBloopTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_monochrome"
+            android:label="Ambient Audio"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".BloopWidgetProvider"
+            android:exported="true"
+            android:label="Bloop Daily Rhythm">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.bloop.widget.WATER" />
+                <action android:name="com.bloop.widget.FOCUS" />
+                <action android:name="com.bloop.widget.RAIN" />
+                <action android:name="com.bloop.widget.SUMMON" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/bloop_widget_info" />
+        </receiver>
 
         <receiver
             android:name="com.bloop.core.system.AlarmReceiver"

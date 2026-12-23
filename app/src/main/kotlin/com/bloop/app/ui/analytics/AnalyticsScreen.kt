@@ -58,7 +58,7 @@ fun AnalyticsContent(
     var rangeIndex by remember { mutableIntStateOf(0) } // 0=7D, 1=14D, 2=30D
     val days = when (rangeIndex) { 1 -> 14; 2 -> 30; else -> 7 }
 
-    val analytics: AnalyticsSnapshot = remember(days, snapshot.todayWaterGlasses, snapshot.todayFocusMinutes, snapshot.todayNotifStats, snapshot.recentMoods.size) {
+    val analytics: AnalyticsSnapshot = remember(days, snapshot.todayWaterGlasses, snapshot.todayFocusMinutes, snapshot.todayDoneHabitIds.size, snapshot.recentMoods.size) {
         hub.repository.buildAnalytics(days)
     }
 
@@ -68,9 +68,8 @@ fun AnalyticsContent(
     val waterLabels = remember(analytics.waterByDay) { analytics.waterByDay.keys.map { it.takeLast(2) } }
     val waterValues = remember(analytics.waterByDay) { analytics.waterByDay.values.map { it.toFloat() } }
 
-    val notifLabels = remember(analytics.notifByDay) { analytics.notifByDay.keys.map { it.takeLast(2) } }
-    val notifReceived = remember(analytics.notifByDay) { analytics.notifByDay.values.map { it.totalReceived.toFloat() } }
-    val notifBlocked = remember(analytics.notifByDay) { analytics.notifByDay.values.map { it.blocked.toFloat() } }
+    val habitLabels = remember(analytics.habitsByDay) { analytics.habitsByDay.keys.map { it.takeLast(2) } }
+    val habitValues = remember(analytics.habitsByDay) { analytics.habitsByDay.values.map { it.toFloat() } }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Range selector: 7D / 14D / 30D
@@ -86,7 +85,7 @@ fun AnalyticsContent(
             AnalyticsKpiCard("Hydration", "${analytics.totalWaterGlasses}", "avg ${"%.1f".format(analytics.avgWaterPerDay)} / day", pal.sky, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth().staggeredReveal(1, days), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AnalyticsKpiCard("Notifications", "${analytics.totalNotifications}", "${analytics.totalBlocked} blocked", pal.accentViolet, Modifier.weight(1f))
+            AnalyticsKpiCard("Habits Done", "${analytics.totalHabitChecks}", "avg ${"%.1f".format(analytics.avgHabitsPerDay)} / day", pal.accentViolet, Modifier.weight(1f))
             AnalyticsKpiCard("Streak", "${snapshot.focusStreakDays}d", if (analytics.bestDayKey.isNotEmpty()) "best ${analytics.bestDayKey.takeLast(5)}" else "${snapshot.flowers.size} blooms", pal.amber, Modifier.weight(1f))
         }
 
@@ -125,39 +124,22 @@ fun AnalyticsContent(
             )
         }
 
-        // 3. Notifications Handled vs Blocked — Dual Gradient Curves!
+        // 3. Habit Consistency — Violet Smooth Line + Faded Area + Goal Line!
         CozyCard(Modifier.staggeredReveal(4, days)) {
             ChartHeader(
-                title = "Notification Flow",
-                subtitle = "Local-only counts (zero message text stored)",
-                badge = "${analytics.totalNotifications} in",
+                title = "Habit Consistency",
+                subtitle = "Completed daily micro-habits · dashed goal = ${snapshot.habits.size}",
+                badge = "${analytics.totalHabitChecks} done",
                 accent = pal.accentViolet
             )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                LegendDot("Handled", pal.accentViolet)
-                LegendDot("Blocked", pal.amber)
-            }
             Spacer(Modifier.height(10.dp))
             SmoothAreaLineChart(
-                labels = notifLabels,
-                primarySeries = ChartSeries("Handled", notifReceived, pal.accentViolet),
-                secondarySeries = ChartSeries("Blocked", notifBlocked, pal.amber),
+                labels = habitLabels,
+                primarySeries = ChartSeries("Habits", habitValues, pal.accentViolet),
+                goalValue = snapshot.habits.size.toFloat().takeIf { it > 0f },
                 unit = "",
-                animKey = "notif_$days"
+                animKey = "habits_$days"
             )
-            Spacer(Modifier.height(12.dp))
-            val chatsSum = analytics.notifByDay.values.sumOf { it.chats }
-            val mailSum = analytics.notifByDay.values.sumOf { it.emails }
-            val otpSum = analytics.notifByDay.values.sumOf { it.otps }
-            val alertSum = analytics.notifByDay.values.sumOf { it.alerts }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BreakdownChip("Chats", chatsSum, pal.sky)
-                BreakdownChip("Gmail", mailSum, pal.amber)
-                BreakdownChip("OTP", otpSum, pal.mint)
-                BreakdownChip("Alerts", alertSum, pal.accentViolet)
-                BreakdownChip("Blocked", analytics.totalBlocked, pal.coral)
-            }
         }
 
         // 4. Mood Balance Proportional Distribution

@@ -31,9 +31,12 @@ import com.bloop.app.ui.components.staggeredReveal
 import com.bloop.app.ui.theme.BloopTheme
 import com.bloop.app.ui.theme.FredokaFontFamily
 import com.bloop.app.ui.theme.MontserratFontFamily
+import com.bloop.core.data.AmbientSoundMode
 import com.bloop.core.data.BloopDashboardSnapshot
 import com.bloop.core.data.BloopSettings
+import com.bloop.core.data.DeckPage
 import com.bloop.core.data.IslandPlacementMode
+import com.bloop.core.data.ThemeMode
 import com.bloop.core.system.BloopSystemHub
 import com.bloop.core.system.CompanionBrain
 import com.bloop.core.system.IslandHeadline
@@ -44,8 +47,8 @@ import com.bloop.overlay.BloopAccessibilityService
 import com.bloop.sprites.BloopPixelIcon
 import com.bloop.sprites.CoatPalette
 import com.bloop.sprites.HatAccessory
-import com.bloop.sprites.SpriteAtlasCache
 import com.bloop.sprites.MascotState
+import com.bloop.sprites.SpriteAtlasCache
 
 @Composable
 fun HomeScreen(
@@ -81,8 +84,14 @@ fun HomeScreen(
         mascotState == MascotState.DRINK_WATER -> "Sip logged!"
         forcedNap && mascotState == MascotState.SLEEP_BUBBLE -> "Zzz… tap to wake"
         forcedNap -> null
-        state.timer.isRunning -> if (state.timer.isPaused) "On a break" else "Focusing with you"
+        state.timer.isRunning -> when {
+            state.timer.isBreak -> "Stretch & sip"
+            state.timer.isPaused -> "On a break"
+            else -> "Focusing with you"
+        }
         state.media?.isPlaying == true -> state.media?.title?.takeIf { it.isNotBlank() }?.let { "♪ $it" } ?: "♪ Music"
+        state.ambientSound != AmbientSoundMode.OFF -> "${state.ambientSound.label} playing"
+        state.sleepTimer.isRunning -> "Sleep in ${state.sleepTimer.compactFormatted()}"
         state.waterDue -> "Did you drink water?"
         state.upcomingBlock != null -> "${state.upcomingBlock!!.first.title} in ${state.upcomingBlock!!.second}m"
         else -> null
@@ -114,7 +123,7 @@ fun HomeScreen(
                     selected = pal.isDark,
                     accentColor = pal.accentViolet,
                     onClick = {
-                        val next = if (pal.isDark) com.bloop.core.data.ThemeMode.DAY else com.bloop.core.data.ThemeMode.NIGHT
+                        val next = if (pal.isDark) ThemeMode.DAY else ThemeMode.NIGHT
                         hub.repository.store.update { it.copy(themeMode = next) }
                     }
                 )
@@ -140,26 +149,22 @@ fun HomeScreen(
                     .staggeredReveal(1)
                     .bounceClick(0.96f) { PermissionHelper.openAccessibilitySettings(ctx) }
                     .clip(RoundedCornerShape(18.dp))
-                    .background(pal.amber.copy(alpha = if (pal.isDark) 0.16f else 0.14f))
-                    .border(1.dp, pal.amber.copy(alpha = 0.48f), RoundedCornerShape(18.dp))
+                    .background(pal.amber.copy(alpha = 0.15f))
+                    .border(1.dp, pal.amber.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PixelIconCompose(hub.spriteCache, BloopPixelIcon.SHIELD, size = 20.dp)
                 Text(
-                    "If the status bar blocks taps, tap here to open Accessibility settings.",
-                    fontFamily = MontserratFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = pal.amber,
+                    "Enable Accessibility overlay so Bloop hugs your camera cleanly.",
+                    fontFamily = MontserratFontFamily, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = pal.amber,
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(12.dp))
         }
 
-        // Living Sanctuary Diorama Room (with props, lantern glow, mailbox wave, petals/fireflies & heart burst!)
         SanctuaryRoomPreview(
             cache = hub.spriteCache,
             sky = state.sky,
@@ -168,7 +173,7 @@ fun HomeScreen(
             hat = hat,
             speechText = speech,
             reducedMotion = settings.reducedMotion,
-            unreadMailCount = state.emails.size,
+            unreadMailCount = 0,
             onTapMascot = pat,
             patCount = patCount,
             modifier = Modifier.staggeredReveal(1)
@@ -176,7 +181,6 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Primary Hero Button: Summon / Dock Bloop
         BloopHeroButton(
             text = when {
                 !permissions.canShowIsland -> "Enable Overlay to Summon ›"
@@ -195,11 +199,8 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Bouncy 4-tile strip with crisp pixel icons!
-        Row(
-            Modifier.fillMaxWidth().staggeredReveal(3),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        // 4 bouncy pixel care tiles
+        Row(Modifier.fillMaxWidth().staggeredReveal(3), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PixelActionTile(hub.spriteCache, "Pat", BloopPixelIcon.SUMMON, Color(0xFFFF6B8A), Modifier.weight(1f), pat)
             PixelActionTile(hub.spriteCache, "Water", BloopPixelIcon.WATER, pal.sky, Modifier.weight(1f)) {
                 hub.timerEngine.confirmWater()
@@ -212,14 +213,11 @@ fun HomeScreen(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
+        // Live Focus / Quick Start Card
         val timer = state.timer
-        Row(
-            Modifier.fillMaxWidth().staggeredReveal(4),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth().staggeredReveal(4), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (timer.isRunning) {
                 BloopPillChip(
                     (if (timer.isStopwatch) "↑ " else "") + timer.formatted() + " ›",
@@ -230,7 +228,7 @@ fun HomeScreen(
                 }
             } else {
                 val minutes = settings.focus.defaultMinutes.coerceIn(1, 240)
-                BloopPillChip("Focus · ${minutes}m", false, Modifier.weight(1f)) {
+                BloopPillChip("Focus · ${minutes}m", true, Modifier.weight(1f), accentColor = pal.mint) {
                     forcedNap = false
                     hub.timerEngine.start(minutes)
                 }
@@ -238,12 +236,63 @@ fun HomeScreen(
                     forcedNap = false
                     hub.timerEngine.startStopwatch()
                 }
+                BloopPillChip("Pomodoro", false, Modifier.weight(1f)) {
+                    forcedNap = false
+                    hub.timerEngine.startPomodoro()
+                }
             }
         }
-        Spacer(Modifier.height(16.dp))
 
-        // Camera Cutout Safe Preview Card
+        Spacer(Modifier.height(14.dp))
+
+        // Live Media Mini Card when audio is active
+        state.media?.let { m ->
+            CozyCard(Modifier.staggeredReveal(4)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (m.isPlaying) "NOW PLAYING" else "PAUSED", fontFamily = MontserratFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(m.accentColor))
+                        Text(m.title, fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = pal.inkPrimary, maxLines = 1)
+                        Text(m.artist, fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted, maxLines = 1)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BloopPillChip(if (m.isPlaying) "Pause" else "Play", true, accentColor = Color(m.accentColor)) {
+                            hub.mediaBridge.togglePlayPause()
+                        }
+                        BloopPillChip("Next", false) { hub.mediaBridge.next() }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        // Cozy Ambient Soundscape Quick Strip
         CozyCard(Modifier.staggeredReveal(4)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Ambient Soundscape", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = pal.inkPrimary)
+                if (state.sleepTimer.isRunning) {
+                    Text("Sleep ${state.sleepTimer.compactFormatted()}", fontFamily = MontserratFontFamily, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = pal.accentViolet)
+                } else {
+                    Text(if (state.ambientSound == AmbientSoundMode.OFF) "Tap to play" else state.ambientSound.tagline, fontFamily = MontserratFontFamily, fontSize = 10.5.sp, color = pal.inkMuted)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(AmbientSoundMode.RAIN, AmbientSoundMode.BROWN_NOISE, AmbientSoundMode.CAMPFIRE, AmbientSoundMode.WIND).forEach { mode ->
+                    BloopPillChip(
+                        label = mode.label,
+                        selected = state.ambientSound == mode,
+                        accentColor = pal.mint,
+                        modifier = Modifier.weight(1f),
+                        onClick = { hub.ambientEngine.toggle(mode) }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Camera Cutout Quick Card
+        CozyCard(Modifier.staggeredReveal(5)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Island Camera Fit", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
                 Switch(
@@ -262,7 +311,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             hub.repository.store.update { s ->
-                                val nextY = if (mode == IslandPlacementMode.BELOW_CUTOUT) 42f else 10f
+                                val nextY = if (mode == IslandPlacementMode.BELOW_CUTOUT) 42f else 5f
                                 val nextW = if (mode == IslandPlacementMode.BELOW_CUTOUT) 144f else 196f
                                 s.copy(cutout = s.cutout.copy(placementMode = mode, offsetYdp = nextY, collapsedWidthDp = nextW))
                             }
@@ -275,7 +324,7 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Sorted 2x2 Interactive Rolling Bento Metrics
+        // 2x2 Rolling Bento Metrics (zero notifications!)
         Row(Modifier.fillMaxWidth().staggeredReveal(5), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BentoMetricCard(
                 hub.spriteCache, "Water Today",
@@ -291,19 +340,18 @@ fun HomeScreen(
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().staggeredReveal(6), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BentoMetricCard(
-                hub.spriteCache, "Unread Chats",
-                "${state.chats.size}", "open deck",
-                pal.accentViolet, BloopPixelIcon.CHAT, Modifier.weight(1f)
-            ) { hub.onExpandToPageRequested?.invoke(com.bloop.core.data.DeckPage.COMMS) }
+                hub.spriteCache, "Daily Habits",
+                "${snapshot.todayHabitsDone}/${snapshot.habits.size}", "check off",
+                pal.accentViolet, BloopPixelIcon.CLOCK, Modifier.weight(1f)
+            ) { onNavigateToDay() }
             BentoMetricCard(
-                hub.spriteCache, "Gmail Queue",
-                "${state.emails.size}", "open deck",
-                pal.amber, BloopPixelIcon.MAIL, Modifier.weight(1f)
-            ) { hub.onExpandToPageRequested?.invoke(com.bloop.core.data.DeckPage.COMMS) }
+                hub.spriteCache, "Blooms",
+                "${snapshot.flowers.size}", "${snapshot.focusStreakDays}d streak",
+                pal.amber, BloopPixelIcon.GARDEN, Modifier.weight(1f)
+            ) { onNavigateToAnalytics() }
         }
 
         Spacer(Modifier.height(12.dp))
-        // Quick Analytics Pulse Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -317,13 +365,10 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Today's Analytics", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = pal.inkPrimary)
-                val ns = snapshot.todayNotifStats
+                Text("Progress & Analytics", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = pal.inkPrimary)
                 Text(
-                    "${ns.chats} chats · ${ns.emails} mail · ${ns.otps} OTP · ${ns.blocked} blocked",
-                    fontFamily = MontserratFontFamily,
-                    fontSize = 11.sp,
-                    color = pal.inkMuted
+                    "${snapshot.todayFocusMinutes}m focus · ${snapshot.todayWaterGlasses} water · ${snapshot.todayHabitsDone} habits",
+                    fontFamily = MontserratFontFamily, fontSize = 11.sp, color = pal.inkMuted
                 )
             }
             Text("Graphs ›", fontFamily = MontserratFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = pal.accentViolet)
@@ -331,12 +376,11 @@ fun HomeScreen(
 
         Spacer(Modifier.height(10.dp))
         val pulseText = when (val h = state.headline) {
-            is IslandHeadline.Call -> "Active call: ${h.event.caller}"
-            is IslandHeadline.Otp -> "OTP ready for 1-tap copy"
+            is IslandHeadline.Breathing -> "Guided breathing active · ${h.snapshot.phase.label}"
             is IslandHeadline.Media -> "Playing: ${h.snapshot.title}"
             is IslandHeadline.Focus -> "Timer active: ${h.timer.formatted()}"
-            is IslandHeadline.Chat -> if (h.event.isLockedContent) "New notification · ${h.event.appLabel}" else "New message from ${h.event.title}"
-            is IslandHeadline.Email -> if (h.event.isLockedContent) "New notification · Gmail" else "New mail from ${h.event.sender}"
+            is IslandHeadline.Ambient -> "${h.mode.label} ambient loop playing"
+            is IslandHeadline.SleepTimer -> "Sleep timer pauses audio in ${h.snapshot.compactFormatted()}"
             is IslandHeadline.UpcomingEvent -> "Next: ${h.block.title} in ${h.minutesUntil}m"
             else -> "Hold & slide the bottom bar like liquid glass to scrub tabs."
         }

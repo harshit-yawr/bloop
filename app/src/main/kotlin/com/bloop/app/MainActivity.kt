@@ -198,13 +198,18 @@ class MainActivity : ComponentActivity() {
                                         activeTab = AppTab.GARDEN
                                     }
                                 )
-                                AppTab.DECK -> DeckScreen(hub = hub, settings = settings)
                                 AppTab.DAY -> DayScreen(
                                     hub = hub,
                                     settings = settings,
                                     state = state,
                                     hasCalendarPerm = permissions.calendarRead,
                                     onRequestCalendar = { calendarLauncher.launch(Manifest.permission.READ_CALENDAR) }
+                                )
+                                AppTab.ISLAND -> DeckScreen(
+                                    hub = hub,
+                                    settings = settings,
+                                    focusTimer = state.timer,
+                                    onAutoDetectCutout = { autoDetectAndApplyCutout() }
                                 )
                                 AppTab.GARDEN -> GardenScreen(
                                     hub = hub,
@@ -215,8 +220,7 @@ class MainActivity : ComponentActivity() {
                                 AppTab.STUDIO -> StudioScreen(
                                     hub = hub,
                                     settings = settings,
-                                    focusTimer = state.timer,
-                                    onAutoDetectCutout = { autoDetectAndApplyCutout() },
+                                    state = state,
                                     onExportBackup = { exportLauncher.launch("bloop_backup.json") },
                                     onImportBackup = { importLauncher.launch(arrayOf("application/json", "text/plain")) }
                                 )
@@ -227,7 +231,6 @@ class MainActivity : ComponentActivity() {
                             activeTab = activeTab,
                             onSelect = { activeTab = it },
                             cache = hub.spriteCache,
-                            deckBadgeCount = if (settings.showDeckBadge) state.chats.size + state.emails.size + state.alerts.size else 0,
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }
@@ -241,6 +244,7 @@ class MainActivity : ComponentActivity() {
         permissionsTrigger.intValue++
         val hub = BloopSystemRegistry.ensureInitialized(applicationContext)
         hub.refreshContext()
+        BloopWidgetProvider.refreshAll(applicationContext)
         ensureOverlayBackendRunning()
     }
 

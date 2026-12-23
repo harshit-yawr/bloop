@@ -13,37 +13,20 @@ enum class WaterPalette(val label: String, val crest: Int, val middle: Int, val 
 }
 
 @Serializable
-enum class ChimeTone(val label: String) {
-    PIXEL("Pixel"), DROP("Drop"), STAR("Star"), PHONE("Phone")
-}
-
-@Serializable
-enum class IslandActivity(val label: String) {
-    CHAT("Messages"), NAVIGATION("Navigation"), EMAIL("Mail"), GENERAL("Other alerts"),
-    FOCUS_TIMER("Focus"), MEDIA("Music"), PROGRESS("Downloads"),
-    CALENDAR_UPCOMING("Calendar"), DEVICE_ALERT("Charging & Bluetooth"), WATER("Water")
-}
-
-@Serializable
-data class PriorityRules(
-    val activities: List<IslandActivity> = IslandActivity.entries,
-    val apps: List<String> = emptyList()
-) {
-    fun normalized() = copy(
-        activities = (activities + IslandActivity.entries).distinct(),
-        apps = apps.filter { it.isNotBlank() }.distinct().take(6)
-    )
-
-    fun appRank(pkg: String): Int = apps.indexOf(pkg).let { if (it < 0) apps.size else it }
-}
-
-@Serializable
 enum class DeckPage(val label: String) {
-    NOW("Now"),
+    PULSE("Pulse"),
     MEDIA("Media"),
-    COMMS("Comms"),
     DAY("Day"),
     TOOLS("Tools")
+}
+
+@Serializable
+enum class AmbientSoundMode(val label: String, val tagline: String) {
+    OFF("Off", "Quiet room"),
+    RAIN("Rain", "Soft filtered drizzle"),
+    BROWN_NOISE("Brown", "Deep cozy static blanket"),
+    CAMPFIRE("Fire", "Warm ember crackle"),
+    WIND("Wind", "Slow evening breeze")
 }
 
 @Serializable
@@ -66,7 +49,7 @@ enum class PersonalityMode(
 @Serializable
 enum class TapGestureAction(val label: String) {
     EXPAND_DECK("Expand deck"),
-    OPEN_SOURCE_APP("Open active app"),
+    OPEN_SOURCE_APP("Open active media"),
     PLAY_PAUSE_MEDIA("Play / Pause media"),
     SUMMON_BLOOP("Summon Bloop"),
     NONE("Nothing")
@@ -127,6 +110,10 @@ data class WaterConfig(
 data class FocusConfig(
     val defaultMinutes: Int = 25,
     val shortBreakMinutes: Int = 5,
+    val longBreakMinutes: Int = 15,
+    val pomodoroEnabled: Boolean = false,
+    val pomodoroCycleCount: Int = 0, // 0..3 within a 4-session set
+    val pomodoroPhase: String = "FOCUS", // FOCUS | SHORT_BREAK | LONG_BREAK
     val presets: List<Int> = listOf(15, 25, 45, 60),
     val bodyDoubleOnIsland: Boolean = true,
     val isStopwatch: Boolean = false,
@@ -164,15 +151,8 @@ data class WeatherConfig(
 )
 
 @Serializable
-data class GmailConfig(
-    val tier1Enabled: Boolean = true,
-    val vipSenders: List<String> = emptyList(),
-    val muteNewsletters: Boolean = false
-)
-
-@Serializable
 data class BloopSettings(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val onboardingComplete: Boolean = false,
     val islandEnabled: Boolean = true,
     val preferAccessibilityOverlay: Boolean = true,
@@ -187,14 +167,11 @@ data class BloopSettings(
     val doubleTapAction: TapGestureAction = TapGestureAction.SUMMON_BLOOP,
     val autoHideInFullscreen: Boolean = true,
     val hideOnLockScreen: Boolean = false,
-    val redactSensitiveOnLockScreen: Boolean = true,
     val reducedMotion: Boolean = false,
     val soundsEnabled: Boolean = false,
-    val notificationSoundsEnabled: Boolean = true,
-    val notificationTone: ChimeTone = ChimeTone.PIXEL,
-    val notificationVolume: Int = 100,
-    val phoneNotificationUri: String? = null,
     val hapticsEnabled: Boolean = false,
+    val ambientSound: AmbientSoundMode = AmbientSoundMode.OFF,
+    val ambientVolume: Int = 45,
     val sensoryV2Migrated: Boolean = true,
     val oledV3Migrated: Boolean = true,
     val coatId: String = "mint",
@@ -205,9 +182,7 @@ data class BloopSettings(
     val petAutoRoam: Boolean = true,
     val petPerchEdge: String = "BOTTOM", // BOTTOM, LEFT, RIGHT
     val pinnedAppPackages: List<String> = emptyList(),
-    val quickReplies: List<String> = listOf("On my way!", "👍", "❤️", "In a bit"),
-    val mutedPackages: Set<String> = emptySet(),
-    val priority: PriorityRules = PriorityRules(),
+    // Auto-hide island & pet while these sensitive apps are in the foreground
     val privacyBlocklistPackages: Set<String> = setOf(
         "com.google.android.apps.walletnfcrel",
         "com.phonepe.app",
@@ -217,26 +192,11 @@ data class BloopSettings(
         "com.bitwarden.authenticator",
         "com.x8bit.bitwarden"
     ),
-    val lockedContentPackages: Set<String> = setOf(
-        "com.discord",
-        "com.instagram.android",
-        "com.snapchat.android"
-    ),
-    val otpCatcherEnabled: Boolean = true,
-    val otpAutoClearSeconds: Int = 60,
-    // The old default cancelled Android's copy. Require an explicit opt-in under the safer policy.
-    @kotlinx.serialization.SerialName("hideAndroidCopyWhenUnlocked")
-    val interceptSystemNotifications: Boolean = false,
-    val keepAndroidByApp: Map<String, Boolean> = emptyMap(),
-    val blockedKeywords: List<String> = emptyList(),
-    val cancelBlockedSystemNotifications: Boolean = false,
-    val showDeckBadge: Boolean = true,
     val water: WaterConfig = WaterConfig(),
     val focus: FocusConfig = FocusConfig(),
     val sleep: SleepSchedule = SleepSchedule(),
     val calendar: CalendarConfig = CalendarConfig(),
     val weather: WeatherConfig = WeatherConfig(),
-    val gmail: GmailConfig = GmailConfig(),
     val moodToday: String = "happy",
     val lastGreetingDayKey: String = ""
 )
@@ -287,28 +247,29 @@ data class QuickNoteRecord(
 )
 
 @Serializable
-data class DailyNotifStats(
-    val dayKey: String,
-    val chats: Int = 0,
-    val emails: Int = 0,
-    val otps: Int = 0,
-    val alerts: Int = 0,
-    val blocked: Int = 0
-) {
-    val totalReceived: Int get() = chats + emails + otps + alerts
-}
+data class HabitRecord(
+    val id: Long = 0,
+    val title: String,
+    val emoji: String = "✦",
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class HabitLogRecord(
+    val habitId: Long,
+    val dayKey: String
+)
 
 @Serializable
 data class BloopBackupBundle(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAtMs: Long,
     val settings: BloopSettings,
     val flowers: List<GardenFlowerRecord> = emptyList(),
     val focusSessions: List<FocusSessionRecord> = emptyList(),
     val hydrationLogs: List<HydrationRecord> = emptyList(),
     val moodLogs: List<MoodRecord> = emptyList(),
-    val quickNotes: List<QuickNoteRecord> = emptyList()
+    val quickNotes: List<QuickNoteRecord> = emptyList(),
+    val habits: List<HabitRecord> = emptyList(),
+    val habitLogs: List<HabitLogRecord> = emptyList()
 )
-
-fun BloopSettings.keepsAndroidCopy(packageName: String): Boolean =
-    keepAndroidByApp[packageName] ?: !interceptSystemNotifications

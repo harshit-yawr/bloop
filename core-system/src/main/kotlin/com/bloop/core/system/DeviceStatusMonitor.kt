@@ -57,7 +57,8 @@ class DeviceStatusMonitor(
                     eventBus.updateDevice {
                         it.copy(
                             bluetoothBannerText = "$name connected",
-                            bluetoothBannerUntilMs = System.currentTimeMillis() + 3500L
+                            bluetoothBannerUntilMs = System.currentTimeMillis() + 3500L,
+                            audioOutputLabel = detectAudioOutputLabel()
                         )
                     }
                 }
@@ -66,7 +67,8 @@ class DeviceStatusMonitor(
                     eventBus.updateDevice {
                         it.copy(
                             bluetoothBannerText = "$name disconnected",
-                            bluetoothBannerUntilMs = System.currentTimeMillis() + 2600L
+                            bluetoothBannerUntilMs = System.currentTimeMillis() + 2600L,
+                            audioOutputLabel = detectAudioOutputLabel()
                         )
                     }
                 }
@@ -126,10 +128,28 @@ class DeviceStatusMonitor(
                 ringerMode = audio.ringerMode,
                 powerSaveMode = power.isPowerSaveMode,
                 isScreenOn = power.isInteractive,
-                isLocked = isKeyguardLocked()
+                isLocked = isKeyguardLocked(),
+                audioOutputLabel = detectAudioOutputLabel()
             )
         }
     }
+
+    private fun detectAudioOutputLabel(): String = runCatching {
+        val outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        when {
+            outs.any {
+                it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER
+            } -> "BT"
+            outs.any {
+                it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
+            } -> "Phones"
+            outs.any { it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET } -> "USB"
+            else -> "Audio"
+        }
+    }.getOrDefault("Audio")
 
     private fun handleBattery(intent: Intent) {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)

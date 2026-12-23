@@ -38,6 +38,5 @@ include(
   ":mascot-sprites",
   ":core-system",
   ":overlay-engine",
-  ":banner-guard",
   ":app"
 )

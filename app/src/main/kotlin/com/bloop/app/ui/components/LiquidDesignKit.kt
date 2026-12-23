@@ -94,7 +94,6 @@ fun HoldableLiquidCapsuleNav(
     activeTab: AppTab,
     onSelect: (AppTab) -> Unit,
     cache: SpriteAtlasCache? = null,
-    deckBadgeCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val pal = BloopTheme.palette
@@ -265,32 +264,12 @@ fun HoldableLiquidCapsuleNav(
                     verticalArrangement = Arrangement.Center
                 ) {
                     if (cache != null) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            PixelIconCompose(
-                                cache = cache,
-                                icon = tab.icon,
-                                size = 24.dp,
-                                alpha = if (proximity > 0.35f) 1f else 0.68f
-                            )
-                            if (tab == AppTab.DECK && deckBadgeCount > 0) {
-                                Box(
-                                    Modifier
-                                        .offset(x = 5.dp, y = (-3).dp)
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(pal.coral)
-                                        .border(1.dp, outerBg, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        if (deckBadgeCount > 9) "9+" else "$deckBadgeCount",
-                                        color = Color.White,
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        }
+                        PixelIconCompose(
+                            cache = cache,
+                            icon = tab.icon,
+                            size = 24.dp,
+                            alpha = if (proximity > 0.35f) 1f else 0.68f
+                        )
                     } else {
                         Box(Modifier.size(18.dp).clip(CircleShape).background(ink))
                     }
@@ -493,4 +472,4 @@ fun FloatingCapsuleNav(
     onSelect: (AppTab) -> Unit,
     cache: SpriteAtlasCache? = null,
     modifier: Modifier = Modifier
-) = HoldableLiquidCapsuleNav(activeTab, onSelect, cache, 0, modifier)
+) = HoldableLiquidCapsuleNav(activeTab, onSelect, cache, modifier)

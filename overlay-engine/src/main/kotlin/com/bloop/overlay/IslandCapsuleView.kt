@@ -1,10 +1,9 @@
 package com.bloop.overlay
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -14,9 +13,10 @@ import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.widget.Toast
 import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
+import com.bloop.core.data.AmbientSoundMode
+import com.bloop.core.data.CutoutConfig
 import com.bloop.core.data.DeckPage
 import com.bloop.core.data.IslandPlacementMode
 import com.bloop.core.data.TapGestureAction
@@ -24,13 +24,10 @@ import com.bloop.core.design.BloopColors
 import com.bloop.core.design.BloopSprings
 import com.bloop.core.design.BloopTypefaces
 import com.bloop.core.design.PixelDigitFont
-import com.bloop.core.system.BloopNotificationListener
 import com.bloop.core.system.BloopSystemHub
 import com.bloop.core.system.CompanionBrain
 import com.bloop.core.system.IslandHeadline
 import com.bloop.core.system.IslandState
-import com.bloop.core.system.freshPreview
-import com.bloop.core.system.canPreviewNotifications
 import com.bloop.sprites.CoatPalette
 import com.bloop.sprites.HatAccessory
 import com.bloop.sprites.MascotState
@@ -39,11 +36,11 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Liquid 120Hz Dynamic Island View with:
- * - Camera-safe WRAP_CUTOUT left/right wing rendering (center punch-hole stays pure empty black!)
- *   and BELOW_CUTOUT mode so Bloop is NEVER occluded by your camera lens.
- * - Plush spring morph + jelly overshoot + continuous horizontal sliding page spring.
- * - Zero Compose dependencies, screen-off pause, ACTION_OUTSIDE collapse, drag-down to summon.
+ * Pure, distraction-free 120Hz liquid-glass Dynamic Island:
+ * - Camera-safe WRAP_CUTOUT left/right wing rendering (center punch-hole stays pure black!)
+ * - Plush spring morph + jelly overshoot + continuous horizontal sliding page spring
+ * - Smart deck routing (Day for focus/breathing/water/events, Media for music/sleep timer, Pulse otherwise)
+ * - Zero notification interception, zero Compose dependencies, screen-off pause.
  */
 class IslandCapsuleView(
     context: Context,
@@ -74,68 +71,19 @@ class IslandCapsuleView(
     private var blinkActiveUntilMs = 0L
     private var waveformTick = 0f
 
-    // Smooth non-jittering liquid morph [0 = collapsed at camera, 1 = expanded below camera]
     private val morphHolder = FloatValueHolder(0f)
     private val morphSpring = SpringAnimation(morphHolder).apply {
         spring = BloopSprings.makeSpring(BloopSprings.EXPAND_STIFFNESS, BloopSprings.EXPAND_DAMPING)
         minimumVisibleChange = 0.002f
         addUpdateListener { _, _, _ -> invalidate() }
         addEndListener { _, canceled, value, _ ->
-            if (!canceled && !isExpanded && !isPeeking && value <= 0.008f) {
+            if (!canceled && !isExpanded && value <= 0.008f) {
                 morphHolder.value = 0f
                 shrinkWindowToCollapsed()
             }
         }
     }
 
-    // Smooth 6-second notification peek banner morph (shown on island when Bloop is NOT summoned!)
-    private var isPeeking = false
-    private var peekStartMs = 0L
-    private var peekDurationMs = 6_000L
-    private var peekKey: String? = null
-    private val shownPreviews = LinkedHashMap<String, Long>()
-    private var previewLocked = false
-    private val peekIconCache = HashMap<String, android.graphics.drawable.Drawable?>()
-    private var peekDragOffsetX = 0f
-    private val peekCloseRect = RectF()
-    private var peekPayload: PeekBannerPayload? = null
-    private val peekHideRunnable = Runnable {
-        val oldStart = peekStartMs
-        maybeShowPeekBanner(state)
-        if (isPeeking && oldStart == peekStartMs) hidePeekBanner()
-    }
-
-    private data class PeekBannerPayload(
-        val key: String,
-        val packageName: String,
-        val appLabel: String,
-        val title: String,
-        val body: String,
-        val kindLabel: String,
-        val accentColor: Int,
-        val isCatchUp: Boolean = false,
-        val isOtp: Boolean = false,
-        val otpCode: String? = null,
-        val targetPage: DeckPage = DeckPage.COMMS,
-        val isLockedContent: Boolean = false
-    )
-
-    private val peekMorphHolder = FloatValueHolder(0f)
-    private val peekMorphSpring = SpringAnimation(peekMorphHolder).apply {
-        spring = BloopSprings.makeSpring(360f, 0.80f)
-        minimumVisibleChange = 0.002f
-        addUpdateListener { _, _, _ -> invalidate() }
-        addEndListener { _, canceled, value, _ ->
-            if (!canceled && !isPeeking && !isExpanded && value <= 0.008f) {
-                peekMorphHolder.value = 0f
-                peekPayload = null
-                peekKey = null
-                shrinkWindowToCollapsed()
-            }
-        }
-    }
-
-    // Continuous sliding page spring inside Super-Deck
     private val pagePosHolder = FloatValueHolder(0f)
     private val pageSpring = SpringAnimation(pagePosHolder).apply {
         spring = BloopSprings.makeSpring(BloopSprings.PAGER_STIFFNESS, BloopSprings.PAGER_DAMPING)
@@ -143,7 +91,6 @@ class IslandCapsuleView(
         addUpdateListener { _, _, _ -> invalidate() }
     }
 
-    // Subtle press squish on collapsed pill
     private val pressHolder = FloatValueHolder(1f)
     private val pressSpring = SpringAnimation(pressHolder).apply {
         spring = BloopSprings.makeSpring(BloopSprings.PRESS_STIFFNESS, BloopSprings.PRESS_DAMPING)
@@ -162,7 +109,7 @@ class IslandCapsuleView(
     private val pillBounds = RectF()
     private val spriteRect = RectF()
     private val arcRect = RectF()
-    private val artClipPath = android.graphics.Path()
+    private val artClipPath = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -182,7 +129,7 @@ class IslandCapsuleView(
             val stepMs = when {
                 state.device.powerSaveMode -> 600L
                 settings.reducedMotion -> 480L
-                !isExpanded && !isPeeking && state.media?.isPlaying != true && state.activeCall == null &&
+                !isExpanded && state.media?.isPlaying != true && state.ambientSound == AmbientSoundMode.OFF &&
                     (mascotState == MascotState.IDLE_BREATHE || mascotState == MascotState.SLEEP_BUBBLE ||
                         mascotState == MascotState.BATTERY_LOW || mascotState == MascotState.SHY_PEEK ||
                         mascotState == MascotState.READ_BOOK || mascotState == MascotState.TEA_SIP) -> 380L
@@ -198,14 +145,15 @@ class IslandCapsuleView(
             }
             waveformTick = (now % 20_000L) * (kotlin.math.PI.toFloat() * 2f * 10f / 20_000f)
             invalidate()
-            if ((isExpanded || isPeeking) && !state.device.powerSaveMode && !hub.repository.store.current.reducedMotion) {
+            if (isExpanded && !state.device.powerSaveMode && !settings.reducedMotion) {
                 postOnAnimation(this)
                 return
             }
             val nextDelay = when {
-                isExpanded || isPeeking -> 100L
-                settings.liquidFlowEnabled && !settings.reducedMotion && !state.device.powerSaveMode -> if (state.media?.isPlaying == true) 24L else 33L
-                state.media?.isPlaying == true || state.activeCall != null -> 90L // smooth ~11 FPS EQ wave, lower CPU than 70ms
+                isExpanded -> 100L
+                settings.liquidFlowEnabled && !settings.reducedMotion && !state.device.powerSaveMode ->
+                    if (state.media?.isPlaying == true) 24L else 33L
+                state.media?.isPlaying == true || state.ambientSound != AmbientSoundMode.OFF -> 90L
                 state.device.powerSaveMode -> 600L
                 else -> stepMs.coerceIn(180L, 420L)
             }
@@ -222,144 +170,13 @@ class IslandCapsuleView(
     fun applyState(newState: IslandState) {
         state = newState
         if (newState.device.isScreenOn) {
-            maybeShowPeekBanner(newState)
             ensureTickerRunning()
         } else {
-            hidePeekBannerImmediate()
             stopTicker()
         }
         invalidate()
     }
 
-    private fun maybeShowPeekBanner(st: IslandState) {
-        if (isExpanded || hub.isBloopSummoned.value || visibility != VISIBLE || !st.device.canPreviewNotifications ||
-            st.activeCall != null || st.activeAlarm != null) {
-            if (isPeeking) hidePeekBannerImmediate()
-            return
-        }
-        val lockedScreen = st.device.isLocked && hub.repository.store.current.redactSensitiveOnLockScreen
-        val now = System.currentTimeMillis()
-        if (isPeeking && previewLocked != lockedScreen) hidePeekBannerImmediate()
-        previewLocked = lockedScreen
-        if (!st.device.isLocked && st.activeOtp == null && isAttachedToWindow) {
-            val missed = hub.eventBus.takeCatchUp()
-            if (missed.isNotEmpty()) {
-                shownPreviews.entries.removeIf { now - it.value > 15000L }
-                shownPreviews.putAll(missed)
-                val label = if (missed.size == 1) "1 new notification" else "${missed.size} new notifications"
-                showPeekBanner(PeekBannerPayload(
-                    key = "bloop:catchup", packageName = "", appLabel = "Bloop",
-                    title = label, body = "While you were away · Tap to open Now",
-                    kindLabel = "INBOX", accentColor = BloopColors.FOCUS_MINT_BRIGHT,
-                    isCatchUp = true, targetPage = DeckPage.NOW
-                ))
-                return
-            }
-        }
-        val candidate: Pair<PeekBannerPayload, Long>? = when (val h = st.freshPreview(now, shownPreviews)) {
-            is IslandHeadline.Otp -> {
-                if (now - h.event.detectedAtMs <= 15_000L) {
-                    PeekBannerPayload(
-                        key = h.event.key,
-                        packageName = "",
-                        appLabel = h.event.sourceApp,
-                        title = if (lockedScreen) "Verification code" else "OTP · ${h.event.code}",
-                        body = if (lockedScreen) "Unlock to view" else "Tap to copy from ${h.event.sourceApp}",
-                        kindLabel = "OTP",
-                        accentColor = BloopColors.FOCUS_MINT_BRIGHT,
-                        isOtp = true,
-                        otpCode = h.event.code,
-                        targetPage = DeckPage.NOW
-                    ) to h.event.detectedAtMs
-                } else null
-            }
-            is IslandHeadline.Chat -> {
-                val c = h.event
-                if (now - c.timestampMs <= 15_000L) {
-                    val hide = lockedScreen || c.isLockedContent
-                    PeekBannerPayload(
-                        key = c.key,
-                        packageName = c.packageName,
-                        appLabel = c.appLabel,
-                        title = if (hide) c.appLabel else c.title,
-                        body = if (hide) "New notification" else c.latestText,
-                        kindLabel = when {
-                            c.isLockedContent -> "LOCKED"
-                            c.isGroup -> "GROUP"
-                            else -> "CHAT"
-                        },
-                        accentColor = if (c.isLockedContent) BloopColors.GLOW_AMBER else BloopColors.HYDRATE_SKY_NIGHT,
-                        targetPage = DeckPage.COMMS,
-                        isLockedContent = c.isLockedContent
-                    ) to c.timestampMs
-                } else null
-            }
-            is IslandHeadline.Email -> {
-                val m = h.event
-                if (now - m.timestampMs <= 15_000L) {
-                    val hide = lockedScreen || m.isLockedContent
-                    PeekBannerPayload(
-                        key = m.key,
-                        packageName = m.packageName,
-                        appLabel = "Mail",
-                        title = if (hide) "Mail" else m.sender,
-                        body = if (hide) "New notification" else m.subject,
-                        kindLabel = when {
-                            m.isLockedContent -> "LOCKED"
-                            m.isVip -> "VIP"
-                            else -> "MAIL"
-                        },
-                        accentColor = BloopColors.GLOW_AMBER,
-                        targetPage = DeckPage.COMMS,
-                        isLockedContent = m.isLockedContent
-                    ) to m.timestampMs
-                } else null
-            }
-            is IslandHeadline.General -> {
-                val a = h.event
-                if (now - a.timestampMs <= 15_000L) {
-                    val hide = lockedScreen || a.isLockedContent
-                    PeekBannerPayload(
-                        key = a.key,
-                        packageName = a.packageName,
-                        appLabel = a.appLabel,
-                        title = if (hide) a.appLabel else a.title,
-                        body = if (hide) "New notification" else a.text,
-                        kindLabel = if (a.isLockedContent) "LOCKED" else "ALERT",
-                        accentColor = if (a.isLockedContent) BloopColors.GLOW_AMBER else BloopColors.NIGHT_ACCENT_VIOLET,
-                        targetPage = DeckPage.NOW,
-                        isLockedContent = a.isLockedContent
-                    ) to a.timestampMs
-                } else null
-            }
-            else -> null
-        }
-
-        if (isPeeking && peekPayload != null) {
-            val current = peekPayload!!
-            val present = current.isCatchUp || st.activeOtp?.key == current.key || st.chats.any { it.key == current.key } ||
-                st.emails.any { it.key == current.key } || st.alerts.any { it.key == current.key }
-            if (!present) hidePeekBanner()
-            else if (candidate == null) return
-            else if (!candidate.first.isOtp && candidate.first.key != current.key) {
-                // Give the current sender a readable interval, then drain the burst.
-                val remaining = 1800L - (SystemClock.uptimeMillis() - peekStartMs)
-                if (remaining > 0L) {
-                    mainHandler.removeCallbacks(peekHideRunnable)
-                    mainHandler.postDelayed(peekHideRunnable, remaining)
-                    return
-                }
-            }
-        }
-        val (payload, ts) = candidate ?: return
-        shownPreviews.entries.removeIf { now - it.value > 15000L }
-        shownPreviews[payload.key] = ts
-        peekDragOffsetX = 0f
-        showPeekBanner(payload)
-    }
-
-    // A running SpringAnimation defers its new target to the next frame. Replacing
-    // its SpringForce in between leaves the integrator with no final position.
     private fun SpringAnimation.retarget(target: Float, stiffness: Float, damping: Float) {
         val reduced = hub.repository.store.current.reducedMotion
         spring.stiffness = if (reduced) 1000f else stiffness
@@ -367,60 +184,14 @@ class IslandCapsuleView(
         animateToFinalPosition(target)
     }
 
-    private fun showPeekBanner(payload: PeekBannerPayload) {
-        val alreadyOpen = isPeeking
-        mainHandler.removeCallbacks(peekHideRunnable)
-        peekPayload = payload
-        peekKey = payload.key
-        peekStartMs = SystemClock.uptimeMillis()
-        peekDurationMs = 6_000L
-        isPeeking = true
-        mainHandler.postDelayed(peekHideRunnable, peekDurationMs)
-        if (alreadyOpen) {
-            invalidate()
-            return
-        }
-        val screenW = resources.displayMetrics.widthPixels
-        val cut = hub.repository.store.current.cutout
-        val dropBelowPx = computeDeckTopOffsetPx(cut)
-        val bannerH = (64 * density).toInt()
-        val expH = dropBelowPx + bannerH + (14 * density).toInt()
-        onRequestWindowResize(true, screenW, expH)
-        peekMorphSpring.retarget(1f, 360f, 0.78f)
-        ensureTickerRunning()
-    }
-
-    private fun hidePeekBanner() {
-        mainHandler.removeCallbacks(peekHideRunnable)
-        if (!isPeeking && peekMorphHolder.value <= 0.01f) return
-        isPeeking = false
-        peekMorphSpring.retarget(0f, 400f, 0.90f)
-    }
-
-    private fun hidePeekBannerImmediate() {
-        mainHandler.removeCallbacks(peekHideRunnable)
-        isPeeking = false
-        peekDragOffsetX = 0f
-        peekPayload = null
-        peekMorphSpring.cancel()
-        peekMorphHolder.value = 0f
-        if (!isExpanded && peekKey != null) shrinkWindowToCollapsed()
-        peekKey = null
-    }
-
     fun expand(preferredPage: DeckPage? = null) {
-        hidePeekBannerImmediate()
         pendingSingleTap?.let(mainHandler::removeCallbacks)
         pendingLongPress?.let(mainHandler::removeCallbacks)
         val pages = hub.repository.store.current.enabledPages.sortedBy { it.ordinal }
         val targetPage = preferredPage ?: pickSmartPage(state)
         activePageIndex = pages.indexOf(targetPage)
             .takeIf { it >= 0 }
-            ?: pages.indexOf(DeckPage.NOW).coerceAtLeast(0)
-        if (pages.getOrNull(activePageIndex) == DeckPage.NOW) {
-            deckRenderer.resetInboxPage()
-            shownPreviews.putAll(hub.eventBus.takeCatchUp())
-        }
+            ?: pages.indexOf(DeckPage.PULSE).coerceAtLeast(0)
         pageSpring.cancel()
         pagePosHolder.value = activePageIndex.toFloat()
         isExpanded = true
@@ -429,41 +200,16 @@ class IslandCapsuleView(
         val cut = hub.repository.store.current.cutout
         val dropBelowPx = computeDeckTopOffsetPx(cut)
         val deckH = (244 * density).toInt()
-        val expH = dropBelowPx + deckH + (18 * density).toInt() // bottom breathing space for shadow + bounce overshoot!
-        // Use full screen width so spring overshoot never clips or shakes against the window edge!
+        val expH = dropBelowPx + deckH + (18 * density).toInt()
         onRequestWindowResize(true, screenW, expH)
         morphSpring.retarget(1f, 340f, 0.78f)
         pressSpring.animateToFinalPosition(1f)
         ensureTickerRunning()
     }
 
-    private fun pickSmartPage(st: IslandState): DeckPage {
-        if (st.activeCall != null || st.activeAlarm != null || st.activeOtp != null ||
-            st.activeNav != null || st.activeProgress != null
-        ) {
-            return DeckPage.NOW
-        }
-        if (st.breathing.active || st.timer.isRunning) {
-            return DeckPage.DAY
-        }
-        val now = System.currentTimeMillis()
-        val freshChat = st.chats.firstOrNull()?.let { now - it.timestampMs in -1_000L..6_000L } == true
-        val freshMail = st.emails.maxByOrNull { it.timestampMs }?.let { now - it.timestampMs in -1_000L..6_000L } == true
-        if (freshChat || freshMail) {
-            return DeckPage.COMMS
-        }
-        if (st.media?.isPlaying == true) {
-            return DeckPage.MEDIA
-        }
-        if (st.waterDue || st.upcomingBlock != null) {
-            return DeckPage.DAY
-        }
-        return DeckPage.NOW
-    }
-
-    private fun computeDeckTopOffsetPx(cut: com.bloop.core.data.CutoutConfig): Int {
+    private fun computeDeckTopOffsetPx(cut: CutoutConfig): Int {
         val cutBottom = (cut.offsetYdp + cut.collapsedHeightDp + 6f) * density
-        val targetY = maxOf((cut.offsetYdp * density), cutBottom.coerceAtLeast(44f * density))
+        val targetY = maxOf(cut.offsetYdp * density, cutBottom.coerceAtLeast(44f * density))
         return (targetY - cut.offsetYdp * density).toInt().coerceAtLeast(0)
     }
 
@@ -489,7 +235,6 @@ class IslandCapsuleView(
 
     fun pauseForScreenOff() {
         if (isExpanded) collapse()
-        hidePeekBannerImmediate()
         stopTicker()
     }
 
@@ -503,13 +248,12 @@ class IslandCapsuleView(
         val prefs = hub.repository.store.current
         val needsLoop = (prefs.liquidFlowEnabled && !prefs.reducedMotion && !state.device.powerSaveMode) ||
             isExpanded ||
-            isPeeking ||
             state.media?.isPlaying == true ||
+            state.ambientSound != AmbientSoundMode.OFF ||
             state.timer.isRunning ||
-            state.activeCall != null ||
-            state.activeOtp != null ||
+            state.sleepTimer.isRunning ||
             state.breathing.active ||
-            hub.repository.store.current.cutout.alwaysShowEyesWhenIdle
+            prefs.cutout.alwaysShowEyesWhenIdle
         if (!needsLoop) return
         isAnimatingFrame = true
         mainHandler.post(frameTickRunnable)
@@ -529,11 +273,9 @@ class IslandCapsuleView(
 
     override fun onDetachedFromWindow() {
         stopTicker()
-        mainHandler.removeCallbacks(peekHideRunnable)
         pendingSingleTap?.let(mainHandler::removeCallbacks)
         pendingLongPress?.let(mainHandler::removeCallbacks)
         morphSpring.cancel()
-        peekMorphSpring.cancel()
         pageSpring.cancel()
         pressSpring.cancel()
         super.onDetachedFromWindow()
@@ -543,15 +285,6 @@ class IslandCapsuleView(
         val settings = hub.repository.store.current
         val cut = settings.cutout
         val rawT = morphHolder.value
-        val peekT = peekMorphHolder.value.coerceIn(0f, 1.05f)
-        val clampedPeekT = peekT.coerceIn(0f, 1f)
-
-        // Render 6-second sleek notification peek banner when character is NOT summoned
-        if (!isExpanded && clampedPeekT > 0.01f && peekPayload != null && rawT <= 0.02f) {
-            drawPeekBanner(canvas, settings, peekPayload!!, peekT, clampedPeekT)
-            return
-        }
-
         val t = rawT.coerceIn(0f, 1.06f)
         val clampedT = rawT.coerceIn(0f, 1f)
         val pressS = pressHolder.value.coerceIn(0.92f, 1.05f)
@@ -562,21 +295,17 @@ class IslandCapsuleView(
         val deckH = 244f * density
         val dropBelow = if (width > colW + 40f * density) computeDeckTopOffsetPx(cut).toFloat() else 0f
 
-        // Smoothly morph CENTER X from collapsed cutout offset -> screen center (zero Left/Right jump!)
         val colCenterX = if (width > colW + 40f * density) {
             width * 0.5f + cut.offsetXdp * density
         } else {
             width * 0.5f
         }
         val cx = colCenterX + (width * 0.5f - colCenterX) * clampedT
-
-        // Smoothly morph TOP Y from 0 (hugging camera!) -> dropBelow (strictly clear of lens!)
         val top = dropBelow * clampedT
         val curW = (colW + (deckW - colW) * t) * pressS
         val curH = (colH + (deckH - colH) * t) * (1f + (1f - pressS) * 0.35f)
         pillBounds.set(cx - curW * 0.5f, top, cx + curW * 0.5f, top + curH)
 
-        // Subtle soft ambient drop shadow when expanding over bright/dark apps
         if (clampedT > 0.05f) {
             paint.color = BloopColors.withAlpha(0xFF000000.toInt(), 0.34f * clampedT)
             val cornerR = (cut.cornerRadiusDp + (30f - cut.cornerRadiusDp) * clampedT) * density
@@ -625,137 +354,9 @@ class IslandCapsuleView(
         }
     }
 
-    private fun drawPeekBanner(
-        canvas: Canvas,
-        settings: com.bloop.core.data.BloopSettings,
-        payload: PeekBannerPayload,
-        rawPeekT: Float,
-        clampedT: Float
-    ) {
-        val cut = settings.cutout
-        val colW = cut.collapsedWidthDp * density
-        val colH = cut.collapsedHeightDp * density
-        val bannerW = (width.toFloat() - 28f * density).coerceAtLeast(colW)
-        val bannerH = 62f * density
-        val dropBelow = if (width > colW + 40f * density) computeDeckTopOffsetPx(cut).toFloat() else 0f
-        val colCenterX = if (width > colW + 40f * density) width * 0.5f + cut.offsetXdp * density else width * 0.5f
-        val cx = colCenterX + (width * 0.5f - colCenterX) * clampedT
-        val top = dropBelow * clampedT
-        val curW = colW + (bannerW - colW) * rawPeekT
-        val curH = colH + (bannerH - colH) * rawPeekT
-        pillBounds.set(cx - curW * 0.5f + peekDragOffsetX, top, cx + curW * 0.5f + peekDragOffsetX, top + curH)
-
-        // Ambient shadow
-        paint.color = BloopColors.withAlpha(0xFF000000.toInt(), 0.36f * clampedT)
-        val cornerR = (cut.cornerRadiusDp + (24f - cut.cornerRadiusDp) * clampedT) * density
-        canvas.drawRoundRect(pillBounds.left, pillBounds.top + 4f * density, pillBounds.right, pillBounds.bottom + 6f * density, cornerR, cornerR, paint)
-
-        pillRenderer.drawPill(canvas, pillBounds, cornerR, clampedT * 0.78f, density, settings, state, state.device.powerSaveMode, peekStartMs)
-
-
-        if (clampedT < 0.35f) {
-            drawCollapsedContent(canvas, pillBounds, ((1f - clampedT / 0.35f) * 255).toInt().coerceIn(0, 255))
-            return
-        }
-
-        // Delay text until the shell has room. Ease into place without stretching glyphs.
-        val reveal = ((clampedT - 0.40f) / 0.60f).coerceIn(0f, 1f)
-        val contentAlpha = reveal * reveal * (3f - 2f * reveal)
-        val save = canvas.saveLayerAlpha(pillBounds, (contentAlpha * 255).toInt().coerceIn(0, 255))
-
-        if (!settings.reducedMotion) canvas.translate(0f, (1f - contentAlpha) * 6f * density)
-        // Left app icon (or Bloop sprite for OTP / missing icon)
-        val iconSz = 36f * density
-        val ix = pillBounds.left + 13f * density
-        val iy = pillBounds.centerY() - iconSz * 0.5f - 1f * density
-        val appD = if (payload.packageName.isNotEmpty()) loadPeekAppIcon(payload.packageName) else null
-        if (appD != null) {
-            appD.setBounds(ix.toInt(), iy.toInt(), (ix + iconSz).toInt(), (iy + iconSz).toInt())
-            appD.draw(canvas)
-        } else {
-            drawTinyMascot(canvas, ix, iy, iconSz, if (payload.isOtp) MascotState.OTP_SPARKLE else MascotState.MSG_WAVE, CoatPalette.byId(settings.coatId), HatAccessory.byId(settings.hatId))
-        }
-
-        // Right close button
-        val closeR = 12f * density
-        val closeCx = pillBounds.right - 22f * density
-        val closeCy = pillBounds.centerY() - 1f * density
-        peekCloseRect.set(closeCx - closeR - 4f * density, closeCy - closeR - 4f * density, closeCx + closeR + 4f * density, closeCy + closeR + 4f * density)
-        paint.color = 0x22FFFFFF
-        canvas.drawCircle(closeCx, closeCy, closeR, paint)
-        strokePaint.color = BloopColors.ISLAND_TEXT_MUTED
-        strokePaint.strokeWidth = 1.6f * density
-        val cd = 3.8f * density
-        canvas.drawLine(closeCx - cd, closeCy - cd, closeCx + cd, closeCy + cd, strokePaint)
-        canvas.drawLine(closeCx + cd, closeCy - cd, closeCx - cd, closeCy + cd, strokePaint)
-
-        // Kind badge pill on right of title
-        textPaint.textSize = 8.4f * density
-        val badgeW = textPaint.measureText(payload.kindLabel) + 10f * density
-        val badgeH = 15f * density
-        val badgeRight = peekCloseRect.left - 6f * density
-        val badgeLeft = badgeRight - badgeW
-        val badgeTop = pillBounds.top + 11f * density
-        paint.color = BloopColors.withAlpha(payload.accentColor, 0.24f)
-        canvas.drawRoundRect(badgeLeft, badgeTop, badgeRight, badgeTop + badgeH, badgeH * 0.5f, badgeH * 0.5f, paint)
-        textPaint.color = payload.accentColor
-        textPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText(payload.kindLabel, (badgeLeft + badgeRight) * 0.5f, badgeTop + badgeH * 0.5f - (textPaint.ascent() + textPaint.descent()) * 0.5f, textPaint)
-        textPaint.textAlign = Paint.Align.LEFT
-
-        // Title + 1-line preview
-        val tx = ix + iconSz + 10f * density
-        val titleMaxW = (badgeLeft - tx - 8f * density).coerceAtLeast(30f * density)
-        textPaint.textSize = 12.8f * density
-        textPaint.color = 0xFFFFFFFF.toInt()
-        val ellTitle = TextUtils.ellipsize(payload.title, textPaint, titleMaxW, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(ellTitle, tx, pillBounds.top + 23f * density, textPaint)
-
-        textPaint.textSize = 10.8f * density
-        textPaint.color = BloopColors.ISLAND_TEXT_MUTED
-        val bodyMaxW = (peekCloseRect.left - tx - 8f * density).coerceAtLeast(30f * density)
-        val ellBody = TextUtils.ellipsize(payload.body, textPaint, bodyMaxW, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(ellBody, tx, pillBounds.top + 41f * density, textPaint)
-
-        // Shrinking 6-second countdown progress line along bottom edge
-        val elapsed = (SystemClock.uptimeMillis() - peekStartMs).coerceAtLeast(0L)
-        val remainingFrac = (1f - elapsed.toFloat() / peekDurationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
-        val barInset = 20f * density
-        val barLeft = pillBounds.left + barInset
-        val barRight = pillBounds.right - barInset
-        val barY = pillBounds.bottom - 5.5f * density
-        paint.color = 0x1FFFFFFF
-        canvas.drawRoundRect(barLeft, barY, barRight, barY + 2.6f * density, 2f * density, 2f * density, paint)
-        paint.color = payload.accentColor
-        canvas.drawRoundRect(barLeft, barY, barLeft + (barRight - barLeft) * remainingFrac, barY + 2.6f * density, 2f * density, 2f * density, paint)
-
-        canvas.restoreToCount(save)
-    }
-
-    private fun loadPeekAppIcon(pkg: String): android.graphics.drawable.Drawable? {
-        if (peekIconCache.containsKey(pkg)) return peekIconCache[pkg]
-        val d = runCatching {
-            context.packageManager.getApplicationIcon(
-                context.packageManager.getApplicationInfo(pkg, android.content.pm.PackageManager.ApplicationInfoFlags.of(0))
-            )
-        }.getOrElse {
-            runCatching {
-                @Suppress("DEPRECATION")
-                context.packageManager.getApplicationIcon(pkg)
-            }.getOrNull()
-        }
-        peekIconCache[pkg] = d
-        return d
-    }
-
-    /**
-     * Draws strictly inside the LEFT wing and RIGHT wing around the physical camera hole
-     * when WRAP_CUTOUT is active — guaranteeing Bloop and text are never hidden behind the lens!
-     */
     private fun drawCollapsedContent(canvas: Canvas, bounds: RectF, alpha: Int) {
         val settings = hub.repository.store.current
         val cut = settings.cutout
-        val locked = state.device.isLocked && settings.redactSensitiveOnLockScreen
         val save = if (alpha < 255) canvas.saveLayerAlpha(bounds, alpha) else -1
         val coat = CoatPalette.byId(settings.coatId)
         val hat = HatAccessory.byId(settings.hatId)
@@ -764,7 +365,6 @@ class IslandCapsuleView(
         val cy = bounds.centerY()
         val spriteSz = (bounds.height() - 6f * density).coerceAtLeast(18f * density)
 
-        // Safe horizontal bounds for left & right wings
         val gapHalf = if (cut.placementMode == IslandPlacementMode.WRAP_CUTOUT) {
             (cut.cameraGapDp * 0.5f * density).coerceAtMost(bounds.width() * 0.24f)
         } else 0f
@@ -773,63 +373,20 @@ class IslandCapsuleView(
         val rightWingMaxW = (bounds.right - pad - rightWingLeft).coerceAtLeast(24f * density)
 
         when (val h = state.headline) {
-            is IslandHeadline.Call -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.CALL_RING, coat, hat)
-                drawMiniWave(canvas, bounds.right - pad - 18f * density, cy, BloopColors.FOCUS_MINT)
-            }
-            is IslandHeadline.Alarm -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.CALL_RING, coat, hat)
-                drawCompactText(canvas, "Alarm", rightWingLeft, cy, rightWingMaxW, BloopColors.ALERT_CORAL)
-            }
-            is IslandHeadline.Otp -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.OTP_SPARKLE, coat, hat)
-                drawCompactText(canvas, if (locked) "OTP" else h.event.code, rightWingLeft, cy, rightWingMaxW, BloopColors.GLOW_AMBER)
+            is IslandHeadline.Breathing -> {
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.BREATHE_GUIDE, coat, hat)
+                drawProgressRing(canvas, bounds.right - pad - 10f * density, cy, 8f * density, h.snapshot.phaseProgress01, BloopColors.HYDRATE_SKY_NIGHT)
             }
             is IslandHeadline.Focus -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.WORK_LAPTOP, coat, hat)
-                paint.color = BloopColors.FOCUS_MINT_BRIGHT
+                val color = if (h.timer.isBreak) BloopColors.GLOW_AMBER else BloopColors.FOCUS_MINT_BRIGHT
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, if (h.timer.isBreak) MascotState.TEA_SIP else MascotState.WORK_LAPTOP, coat, hat)
+                paint.color = color
                 val label = h.timer.compactFormatted()
                 if (cut.placementMode == IslandPlacementMode.WRAP_CUTOUT && rightWingMaxW < 42f * density) {
-                    drawCompactText(canvas, label, rightWingLeft, cy, rightWingMaxW, BloopColors.FOCUS_MINT_BRIGHT)
+                    drawCompactText(canvas, label, rightWingLeft, cy, rightWingMaxW, color)
                 } else {
                     PixelDigitFont.drawCentered(canvas, label, (rightWingLeft + bounds.right - pad) * 0.5f, cy - 5f * density, 1.8f * density, paint)
                 }
-            }
-            is IslandHeadline.Progress -> {
-                val frac = (h.event.progress.toFloat() / h.event.max.coerceAtLeast(1)).coerceIn(0f, 1f)
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
-                drawProgressRing(canvas, bounds.right - pad - 10f * density, cy, 8f * density, frac, BloopColors.FOCUS_MINT_BRIGHT)
-            }
-            is IslandHeadline.Nav -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
-                drawCompactText(canvas, h.event.distanceText, rightWingLeft, cy, rightWingMaxW, BloopColors.HYDRATE_SKY_NIGHT)
-            }
-            is IslandHeadline.Charging -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.CHARGE_ZAP, coat, hat)
-                drawCompactText(canvas, "${h.percent}%", rightWingLeft, cy, rightWingMaxW, BloopColors.FOCUS_MINT_BRIGHT)
-            }
-            is IslandHeadline.Bluetooth -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
-                paint.color = BloopColors.HYDRATE_SKY_NIGHT
-                canvas.drawCircle(bounds.right - pad - 7f * density, cy, 4.5f * density, paint)
-            }
-            is IslandHeadline.WaterDue -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.WATER_NUDGE, coat, hat)
-                drawCompactText(canvas, "Sip?", rightWingLeft, cy, rightWingMaxW, BloopColors.HYDRATE_SKY_NIGHT)
-            }
-            is IslandHeadline.Chat -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.MSG_WAVE, coat, hat)
-                paint.color = BloopColors.NIGHT_ACCENT_VIOLET
-                canvas.drawCircle(bounds.right - pad - 7f * density, cy, 4.5f * density, paint)
-            }
-            is IslandHeadline.Email -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.MAIL_PEEK, coat, hat)
-                paint.color = if (h.event.isVip) BloopColors.GLOW_AMBER else BloopColors.ALERT_CORAL
-                canvas.drawCircle(bounds.right - pad - 7f * density, cy, 4.5f * density, paint)
-            }
-            is IslandHeadline.UpcomingEvent -> {
-                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
-                drawCompactText(canvas, "${h.minutesUntil}m", rightWingLeft, cy, rightWingMaxW, BloopColors.GLOW_AMBER)
             }
             is IslandHeadline.Media -> {
                 if (h.snapshot.albumArt != null && !h.snapshot.albumArt!!.isRecycled) {
@@ -838,7 +395,7 @@ class IslandCapsuleView(
                     spriteRect.set(leftSlotX, cy - artSz * 0.5f, leftSlotX + artSz, cy + artSz * 0.5f)
                     val saveArt = canvas.save()
                     artClipPath.reset()
-                    artClipPath.addRoundRect(spriteRect, artSz * 0.30f, artSz * 0.30f, android.graphics.Path.Direction.CW)
+                    artClipPath.addRoundRect(spriteRect, artSz * 0.30f, artSz * 0.30f, Path.Direction.CW)
                     canvas.clipPath(artClipPath)
                     val bw = bmp.width.toFloat().coerceAtLeast(1f)
                     val bh = bmp.height.toFloat().coerceAtLeast(1f)
@@ -858,29 +415,39 @@ class IslandCapsuleView(
                     canvas.drawCircle(bounds.right - pad - 8f * density, cy, 3.5f * density, paint)
                 }
             }
-            is IslandHeadline.General -> {
+            is IslandHeadline.Ambient -> {
                 drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
-                paint.color = BloopColors.FOCUS_MINT_BRIGHT
-                canvas.drawCircle(bounds.right - pad - 7f * density, cy, 4f * density, paint)
+                drawMiniWave(canvas, bounds.right - pad - 18f * density, cy, BloopColors.FOCUS_MINT_BRIGHT)
+            }
+            is IslandHeadline.SleepTimer -> {
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.SLEEP_BUBBLE, coat, hat)
+                drawCompactText(canvas, h.snapshot.compactFormatted(), rightWingLeft, cy, rightWingMaxW, BloopColors.NIGHT_ACCENT_VIOLET)
+            }
+            is IslandHeadline.Charging -> {
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.CHARGE_ZAP, coat, hat)
+                drawCompactText(canvas, "${h.percent}%", rightWingLeft, cy, rightWingMaxW, BloopColors.FOCUS_MINT_BRIGHT)
+            }
+            is IslandHeadline.Bluetooth -> {
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
+                paint.color = BloopColors.HYDRATE_SKY_NIGHT
+                canvas.drawCircle(bounds.right - pad - 7f * density, cy, 4.5f * density, paint)
+            }
+            is IslandHeadline.WaterDue -> {
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.WATER_NUDGE, coat, hat)
+                drawCompactText(canvas, "Sip?", rightWingLeft, cy, rightWingMaxW, BloopColors.HYDRATE_SKY_NIGHT)
+            }
+            is IslandHeadline.UpcomingEvent -> {
+                drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
+                drawCompactText(canvas, "${h.minutesUntil}m", rightWingLeft, cy, rightWingMaxW, BloopColors.GLOW_AMBER)
             }
             IslandHeadline.Idle -> {
                 if (settings.cutout.alwaysShowEyesWhenIdle) {
                     drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, mState, coat, hat)
-                    // Subtle alive breathing mint dot on right wing
                     val dotPulse = 0.5f + 0.5f * sin(waveformTick * 0.6f)
                     paint.color = BloopColors.withAlpha(BloopColors.FOCUS_MINT_BRIGHT, 0.45f + 0.4f * dotPulse)
                     canvas.drawCircle(bounds.right - pad - 7f * density, cy, (2.6f + 0.7f * dotPulse) * density, paint)
                 }
             }
-        }
-        if (settings.showDeckBadge && !locked &&
-            (state.chats.isNotEmpty() || state.emails.isNotEmpty() || state.alerts.isNotEmpty())) {
-            val x = leftSlotX + spriteSz - 1f * density
-            val y = cy - spriteSz * 0.33f
-            paint.color = BloopColors.ISLAND_CORE
-            canvas.drawCircle(x, y, 4.2f * density, paint)
-            paint.color = BloopColors.FOCUS_MINT_BRIGHT
-            canvas.drawCircle(x, y, 2.8f * density, paint)
         }
         if (save >= 0) canvas.restoreToCount(save)
     }
@@ -964,13 +531,7 @@ class IslandCapsuleView(
                     deckRenderer.handleHorizontalDrag(event.x, event.y, state)
                     return true
                 }
-                if (isPeeking && dragged && abs(dx) > abs(dy)) {
-                    peekDragOffsetX = dx
-                    invalidate()
-                    return true
-                }
                 if (isExpanded && dragged && abs(dx) > abs(dy)) {
-                    // Live finger-following page rubber-band!
                     val pages = hub.repository.store.current.enabledPages.sortedBy { it.ordinal }
                     val dragFraction = (-dx / (width * 0.55f)).coerceIn(-0.45f, 0.45f)
                     pageSpring.cancel()
@@ -1010,33 +571,6 @@ class IslandCapsuleView(
                     return true
                 }
 
-                if (isPeeking) {
-                    val swipedAway = dragged && (dy < -24f * density || abs(dx) > 64f * density)
-                    peekDragOffsetX = 0f
-                    if (swipedAway) {
-                        // A swipe hides the preview only. Dismiss individual items in Now.
-                        hidePeekBanner()
-                    } else if (!dragged) {
-                        val p = peekPayload
-                        if (p != null && peekCloseRect.contains(event.x, event.y)) {
-                            // Close the preview without marking a message as read.
-                            hidePeekBanner()
-                        } else if (p != null && p.isOtp && !p.otpCode.isNullOrBlank() &&
-                            !(state.device.isLocked && hub.repository.store.current.redactSensitiveOnLockScreen)
-                        ) {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("OTP", p.otpCode))
-                            hub.eventBus.clearOtp()
-                            hidePeekBanner()
-                            Toast.makeText(context, "Copied ${p.otpCode}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            expand(p?.targetPage)
-                        }
-                    }
-                    invalidate()
-                    return true
-                }
-
                 if (!dragged) {
                     val now = SystemClock.uptimeMillis()
                     if (now - lastTapUpMs < 260L) {
@@ -1064,46 +598,23 @@ class IslandCapsuleView(
     }
 
     private fun runGesture(action: TapGestureAction) {
-        val otp = state.activeOtp
-        val locked = state.device.isLocked && hub.repository.store.current.redactSensitiveOnLockScreen
-        if (otp != null && !locked && action == TapGestureAction.EXPAND_DECK) {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("OTP", otp.code))
-            hub.eventBus.clearOtp()
-            Toast.makeText(context, "Copied ${otp.code}", Toast.LENGTH_SHORT).show()
-            return
-        }
         when (action) {
             TapGestureAction.EXPAND_DECK -> expand()
-            TapGestureAction.OPEN_SOURCE_APP -> openActiveSourceApp()
+            TapGestureAction.OPEN_SOURCE_APP -> if (!hub.mediaBridge.openSourceApp()) expand()
             TapGestureAction.PLAY_PAUSE_MEDIA -> hub.mediaBridge.togglePlayPause()
             TapGestureAction.SUMMON_BLOOP -> onRequestSummonBloop()
             TapGestureAction.NONE -> Unit
         }
     }
 
-    private fun openActiveSourceApp() {
-        when (val h = state.headline) {
-            is IslandHeadline.Call -> BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
-            is IslandHeadline.Chat -> {
-                if (BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)) {
-                    BloopNotificationListener.clearAfterAction(h.event.key)
-                } else expand(DeckPage.NOW)
-            }
-            is IslandHeadline.Email -> {
-                if (BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)) {
-                    BloopNotificationListener.clearAfterAction(h.event.key)
-                } else expand(DeckPage.NOW)
-            }
-            is IslandHeadline.General -> {
-                if (BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)) {
-                    BloopNotificationListener.clearAfterAction(h.event.key)
-                } else expand(DeckPage.NOW)
-            }
-            is IslandHeadline.Nav -> BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
-            is IslandHeadline.Progress -> BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
-            is IslandHeadline.Media -> hub.mediaBridge.openSourceApp()
-            else -> expand()
+    companion object {
+        /** Pure routing helper so unit tests verify exact deck-page selection rules. */
+        fun pickSmartPage(st: IslandState): DeckPage = when {
+            st.breathing.active || st.timer.isRunning -> DeckPage.DAY
+            st.media?.isPlaying == true || st.sleepTimer.isRunning -> DeckPage.MEDIA
+            st.waterDue || st.upcomingBlock != null -> DeckPage.DAY
+            st.ambientSound != AmbientSoundMode.OFF -> DeckPage.TOOLS
+            else -> DeckPage.PULSE
         }
     }
 }

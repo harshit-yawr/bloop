@@ -4,10 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.time.LocalDate
 
 /**
  * Pure Android SQLiteOpenHelper storage for Focus Garden flowers, focus sessions, hydration,
- * mood check-ins, and quick notes. Zero KSP compiler plugins needed, WAL-safe, indexed by dayKey.
+ * mood check-ins, quick notes, and daily micro-habits. Zero KSP compiler plugins needed, WAL-safe.
  */
 class BloopDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -80,55 +81,140 @@ class BloopDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             )
             """.trimIndent()
         )
-        createNotifStatsTable(db)
+        createHabitTables(db, seedDefaults = true)
     }
 
-    private fun createNotifStatsTable(db: SQLiteDatabase) {
+    private fun createHabitTables(db: SQLiteDatabase, seedDefaults: Boolean) {
         db.execSQL(
             """
-            CREATE TABLE IF NOT EXISTS daily_notif_stats (
-                day_key TEXT PRIMARY KEY,
-                chats INTEGER NOT NULL DEFAULT 0,
-                emails INTEGER NOT NULL DEFAULT 0,
-                otps INTEGER NOT NULL DEFAULT 0,
-                alerts INTEGER NOT NULL DEFAULT 0,
-                blocked INTEGER NOT NULL DEFAULT 0
+            CREATE TABLE IF NOT EXISTS habits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                emoji TEXT NOT NULL DEFAULT '✦',
+                created_at_ms INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS habit_logs (
+                habit_id INTEGER NOT NULL,
+                day_key TEXT NOT NULL,
+                PRIMARY KEY (habit_id, day_key)
+            )
+            """.trimIndent()
+        )
+        if (seedDefaults) {
+            val now = System.currentTimeMillis()
+            val starters = listOf("Stretch 5m" to "∿", "Read 20m" to "◫", "Step outside" to "☼")
+            starters.forEach { (title, icon) ->
+                db.insert("habits", null, ContentValues().apply {
+                    put("title", title)
+                    put("emoji", icon)
+                    put("created_at_ms", now)
+                    put("archived", 0)
+                })
+            }
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            createNotifStatsTable(db)
+        if (oldVersion < 3) {
+            createHabitTables(db, seedDefaults = true)
         }
     }
 
-    fun incrementNotifStat(dayKey: String, column: String) {
-        val safeCol = when (column) {
-            "chats", "emails", "otps", "alerts", "blocked" -> column
-            else -> return
+    fun getHabits(): List<HabitRecord> = buildList {
+        readableDatabase.rawQuery(
+            "SELECT id, title, emoji, created_at_ms FROM habits WHERE archived = 0 ORDER BY id ASC LIMIT 24",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                add(HabitRecord(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3)))
+            }
         }
-        val db = writableDatabase
-        db.execSQL("INSERT OR IGNORE INTO daily_notif_stats(day_key) VALUES (?)", arrayOf(dayKey))
-        db.execSQL("UPDATE daily_notif_stats SET $safeCol = $safeCol + 1 WHERE day_key = ?", arrayOf(dayKey))
     }
 
-    fun getNotifStatsByDay(daysBack: List<String>): Map<String, DailyNotifStats> {
+    fun insertHabit(title: String, emoji: String = "✦", nowMs: Long = System.currentTimeMillis()): Long =
+        writableDatabase.insert(
+            "habits", null,
+            ContentValues().apply {
+                put("title", title.trim().take(48))
+                put("emoji", emoji.trim().ifEmpty { "✦" }.take(4))
+                put("created_at_ms", nowMs)
+                put("archived", 0)
+            }
+        )
+
+    fun deleteHabit(id: Long) {
+        writableDatabase.delete("habit_logs", "habit_id = ?", arrayOf(id.toString()))
+        writableDatabase.delete("habits", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun toggleHabitDone(habitId: Long, dayKey: String, done: Boolean) {
+        if (done) {
+            writableDatabase.insertWithOnConflict(
+                "habit_logs", null,
+                ContentValues().apply {
+                    put("habit_id", habitId)
+                    put("day_key", dayKey)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE
+            )
+        } else {
+            writableDatabase.delete("habit_logs", "habit_id = ? AND day_key = ?", arrayOf(habitId.toString(), dayKey))
+        }
+    }
+
+    fun getDoneHabitIdsForDay(dayKey: String): Set<Long> = buildSet {
+        readableDatabase.rawQuery(
+            "SELECT habit_id FROM habit_logs WHERE day_key = ?",
+            arrayOf(dayKey)
+        ).use { c ->
+            while (c.moveToNext()) add(c.getLong(0))
+        }
+    }
+
+    fun getHabitDaysMap(limitPerHabit: Int = 90): Map<Long, List<String>> {
+        val map = LinkedHashMap<Long, MutableList<String>>()
+        readableDatabase.rawQuery(
+            "SELECT habit_id, day_key FROM habit_logs ORDER BY day_key DESC LIMIT ?",
+            arrayOf((limitPerHabit * 24).toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val list = map.getOrPut(c.getLong(0)) { ArrayList() }
+                if (list.size < limitPerHabit) list.add(c.getString(1))
+            }
+        }
+        return map
+    }
+
+    fun getHabitChecksByDay(daysBack: List<String>): Map<String, Int> {
         if (daysBack.isEmpty()) return emptyMap()
         val placeholders = daysBack.joinToString(",") { "?" }
-        val result = linkedMapOf<String, DailyNotifStats>()
-        daysBack.forEach { result[it] = DailyNotifStats(it) }
+        val result = linkedMapOf<String, Int>()
+        daysBack.forEach { result[it] = 0 }
         readableDatabase.rawQuery(
-            "SELECT day_key, chats, emails, otps, alerts, blocked FROM daily_notif_stats WHERE day_key IN ($placeholders)",
+            "SELECT day_key, COUNT(*) FROM habit_logs WHERE day_key IN ($placeholders) GROUP BY day_key",
             daysBack.toTypedArray()
         ).use { c ->
             while (c.moveToNext()) {
-                val dk = c.getString(0)
-                result[dk] = DailyNotifStats(dk, c.getInt(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getInt(5))
+                result[c.getString(0)] = c.getInt(1)
             }
         }
         return result
+    }
+
+    fun getAllHabitLogs(limit: Int = 5000): List<HabitLogRecord> = buildList {
+        readableDatabase.rawQuery(
+            "SELECT habit_id, day_key FROM habit_logs ORDER BY day_key DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                add(HabitLogRecord(c.getLong(0), c.getString(1)))
+            }
+        }
     }
 
     fun getFocusMinutesByDay(daysBack: List<String>): Map<String, Int> {
@@ -342,6 +428,29 @@ class BloopDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             db.delete("hydration_logs", null, null)
             db.delete("mood_logs", null, null)
             db.delete("quick_notes", null, null)
+            if (bundle.habits.isNotEmpty()) {
+                db.delete("habit_logs", null, null)
+                db.delete("habits", null, null)
+                bundle.habits.take(24).forEach {
+                    db.insert("habits", null, ContentValues().apply {
+                        if (it.id > 0) put("id", it.id)
+                        put("title", it.title.take(48))
+                        put("emoji", it.emoji.take(4))
+                        put("created_at_ms", it.createdAtMs)
+                        put("archived", 0)
+                    })
+                }
+                bundle.habitLogs.take(5000).forEach {
+                    db.insertWithOnConflict(
+                        "habit_logs", null,
+                        ContentValues().apply {
+                            put("habit_id", it.habitId)
+                            put("day_key", it.dayKey.take(16))
+                        },
+                        SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                }
+            }
 
             bundle.focusSessions.take(5000).forEach {
                 db.insert("focus_sessions", null, ContentValues().apply {
@@ -391,6 +500,8 @@ class BloopDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     companion object {
         private const val DB_NAME = "bloop_local.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
+        @Suppress("UNUSED")
+        private fun unusedToday() = LocalDate.now()
     }
 }

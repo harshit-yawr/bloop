@@ -11,7 +11,7 @@ import java.io.FileOutputStream
 
 /**
  * Atomic, crash-safe JSON preferences store with .bak recovery and in-memory StateFlow.
- * Never throws on corrupt disk state: restores .bak first, then falls back cleanly to defaults.
+ * Never throws on corrupt or legacy disk state: recovers gracefully to clean v2 defaults.
  */
 class BloopStore(context: Context) {
     private val dir = File(context.filesDir, "bloop").apply { mkdirs() }
@@ -83,9 +83,8 @@ class BloopStore(context: Context) {
     }
 
     private fun sanitize(s: BloopSettings): BloopSettings {
-        val pages = (listOf(DeckPage.NOW) + s.enabledPages).distinct()
+        val pages = (listOf(DeckPage.PULSE) + s.enabledPages).distinct().sortedBy { it.ordinal }
         val presets = s.focus.presets.filter { it in 1..240 }.distinct().sorted().ifEmpty { listOf(15, 25, 45, 60) }
-        // One-time silent upgrade to pure OLED black, compact camera-hugging pill, and silent/no-vibrate defaults
         val migratedSounds = if (!s.oledV3Migrated) false else s.soundsEnabled
         val migratedHaptics = if (!s.oledV3Migrated) false else s.hapticsEnabled
         val migratedTheme = if (!s.oledV3Migrated) ThemeMode.NIGHT else s.themeMode
@@ -100,10 +99,15 @@ class BloopStore(context: Context) {
                 autoSeededFromInsets = false
             )
         } else s.cutout
+        val phase = when (s.focus.pomodoroPhase) {
+            "FOCUS", "SHORT_BREAK", "LONG_BREAK" -> s.focus.pomodoroPhase
+            else -> "FOCUS"
+        }
         return s.copy(
+            schemaVersion = 2,
             enabledPages = pages,
-            priority = s.priority.normalized(),
             waterLevel = s.waterLevel.coerceIn(30, 80),
+            ambientVolume = s.ambientVolume.coerceIn(5, 100),
             themeMode = migratedTheme,
             soundsEnabled = migratedSounds,
             hapticsEnabled = migratedHaptics,
@@ -118,7 +122,6 @@ class BloopStore(context: Context) {
                 offsetYdp = migratedCutout.offsetYdp.coerceIn(0f, 96f)
             ),
             summonedScaleDp = s.summonedScaleDp.coerceIn(44, 112),
-            otpAutoClearSeconds = s.otpAutoClearSeconds.coerceIn(15, 300),
             water = s.water.copy(
                 intervalMinutes = s.water.intervalMinutes.coerceIn(15, 240),
                 dailyGoalGlasses = s.water.dailyGoalGlasses.coerceIn(1, 24),
@@ -128,13 +131,14 @@ class BloopStore(context: Context) {
             focus = s.focus.copy(
                 defaultMinutes = s.focus.defaultMinutes.coerceIn(1, 240),
                 shortBreakMinutes = s.focus.shortBreakMinutes.coerceIn(1, 60),
+                longBreakMinutes = s.focus.longBreakMinutes.coerceIn(5, 60),
+                pomodoroCycleCount = s.focus.pomodoroCycleCount.coerceIn(0, 3),
+                pomodoroPhase = phase,
                 presets = presets
             ),
             calendar = s.calendar.copy(
                 meetingLeadMinutes = s.calendar.meetingLeadMinutes.coerceIn(1, 60)
             ),
-            quickReplies = s.quickReplies.map { it.trim() }.filter { it.isNotEmpty() }.take(8)
-                .ifEmpty { listOf("On my way!", "👍", "❤️") },
             pinnedAppPackages = s.pinnedAppPackages.distinct().take(6)
         )
     }
