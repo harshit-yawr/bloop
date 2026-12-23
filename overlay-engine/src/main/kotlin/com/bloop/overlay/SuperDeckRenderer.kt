@@ -1,0 +1,1123 @@
+package com.bloop.overlay
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.provider.Settings
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.widget.Toast
+import com.bloop.core.data.DeckPage
+import com.bloop.core.design.BloopColors
+import com.bloop.core.design.BloopTypefaces
+import com.bloop.core.design.PixelDigitFont
+import com.bloop.core.system.BloopNotificationListener
+import com.bloop.core.system.BloopSystemHub
+import com.bloop.core.system.IslandState
+import com.bloop.sprites.CoatPalette
+import com.bloop.sprites.HatAccessory
+import com.bloop.sprites.MascotState
+import com.bloop.sprites.PixelSpritePainter
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Refined, spacious, liquid-glass Super-Deck renderer with:
+ * - Sliding spring-animated tab indicator + persistent mint Summon button + clean chevron collapse
+ * - Real vector icons (Play/Pause/Prev/Next/Torch/Bell/Rotate/Droplet/Speaker/Sun/Close)
+ * - Sorted Comms sub-tabs (Chats | Mail) so nothing ever cramps or overlaps
+ * - Press-bounce button feedback (tracks pressedHitIndex on ACTION_DOWN)
+ * - Zero Jetpack Compose imports
+ */
+class SuperDeckRenderer(
+    private val context: Context,
+    private val hub: BloopSystemHub,
+    private val onRequestCollapse: () -> Unit,
+    private val onRequestSummonToggle: () -> Unit
+) {
+    private data class HitTarget(val rect: RectF, val action: () -> Unit)
+
+    private val hitTargets = ArrayList<HitTarget>(40)
+    private val iconCache = HashMap<String, Drawable?>()
+    private var pressedIndex: Int = -1
+    private var commsSubTab: Int = 0 // 0 = Chats, 1 = Mail
+
+    private val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = BloopColors.ISLAND_TEXT
+        typeface = BloopTypefaces.fredokaBold(context)
+    }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = BloopColors.ISLAND_TEXT
+        typeface = BloopTypefaces.montserratSemiBold(context)
+    }
+    private val mutedPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = BloopColors.ISLAND_TEXT_MUTED
+        typeface = BloopTypefaces.montserratMedium(context)
+    }
+    private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = BloopColors.ISLAND_TEXT
+        typeface = BloopTypefaces.montserratBold(context)
+        textAlign = Paint.Align.CENTER
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val pixelPaint = Paint().apply { style = Paint.Style.FILL; isAntiAlias = false }
+    private val tmpRect = RectF()
+    private val tmpRect2 = RectF()
+    private val tmpPath = Path()
+    private val spritePainter = PixelSpritePainter()
+
+    private var seekBarRect: RectF? = null
+    private var volumeBarRect: RectF? = null
+    private var brightnessBarRect: RectF? = null
+
+    fun onPressDown(x: Float, y: Float) {
+        pressedIndex = -1
+        for (i in hitTargets.lastIndex downTo 0) {
+            if (hitTargets[i].rect.contains(x, y)) {
+                pressedIndex = i
+                break
+            }
+        }
+    }
+
+    fun clearPress() {
+        pressedIndex = -1
+    }
+
+    fun handleTap(x: Float, y: Float): Boolean {
+        pressedIndex = -1
+        for (i in hitTargets.lastIndex downTo 0) {
+            val t = hitTargets[i]
+            if (t.rect.contains(x, y)) {
+                hub.soundAndHaptics.playTick()
+                t.action()
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isPointOnSlider(x: Float, y: Float): Boolean =
+        (seekBarRect?.contains(x, y) == true) ||
+            (volumeBarRect?.contains(x, y) == true) ||
+            (brightnessBarRect?.contains(x, y) == true)
+
+    fun handleHorizontalDrag(x: Float, y: Float, state: IslandState): Boolean {
+        val seek = seekBarRect
+        val media = state.media
+        if (seek != null && media != null && media.canSeek && media.durationMs > 0 && seek.contains(x, y)) {
+            val frac = ((x - seek.left) / seek.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+            hub.mediaBridge.seekTo((frac * media.durationMs).toLong())
+            return true
+        }
+        val vol = volumeBarRect
+        if (vol != null && vol.contains(x, y)) {
+            val pct = (((x - vol.left) / vol.width().coerceAtLeast(1f)) * 100f).toInt().coerceIn(0, 100)
+            hub.deviceMonitor.setVolumePercent(pct)
+            return true
+        }
+        val bri = brightnessBarRect
+        if (bri != null && bri.contains(x, y)) {
+            val pct = (((x - bri.left) / bri.width().coerceAtLeast(1f)) * 100f).toInt().coerceIn(5, 100)
+            hub.deviceMonitor.setBrightnessPercent(pct)
+            return true
+        }
+        return false
+    }
+
+    fun draw(
+        canvas: Canvas,
+        bounds: RectF,
+        pages: List<DeckPage>,
+        animatedPagePos: Float,
+        activePageIndex: Int,
+        state: IslandState,
+        mascotState: MascotState,
+        spriteFrame: Int,
+        alpha01: Float,
+        density: Float,
+        isSummoned: Boolean,
+        onSelectPage: (Int) -> Unit
+    ) {
+        hitTargets.clear()
+        seekBarRect = null
+        volumeBarRect = null
+        brightnessBarRect = null
+        if (alpha01 <= 0.04f || pages.isEmpty()) return
+
+        val save = canvas.saveLayerAlpha(bounds, (alpha01 * 255).toInt().coerceIn(0, 255))
+        val pad = 16f * density
+
+        // === TOP HEADER: Sliding segmented tab pill + Summon chip + circular collapse chevron ===
+        val topY = bounds.top + 12f * density
+        val barH = 32f * density
+
+        // Right controls: Collapse circle + Summon pill
+        val closeSz = barH
+        val closeRect = RectF(bounds.right - pad - closeSz, topY, bounds.right - pad, topY + barH)
+        val summonW = 68f * density
+        val summonRect = RectF(closeRect.left - 6f * density - summonW, topY, closeRect.left - 6f * density, topY + barH)
+
+        // Sliding Segmented Tab Container
+        val tabsLeft = bounds.left + pad
+        val tabsRight = summonRect.left - 8f * density
+        val segRect = RectF(tabsLeft, topY, tabsRight, topY + barH)
+        fillPaint.color = 0x1AFFFFFF
+        canvas.drawRoundRect(segRect, barH * 0.5f, barH * 0.5f, fillPaint)
+
+        val segInnerW = (segRect.width() - 6f * density).coerceAtLeast(10f)
+        val tabW = segInnerW / pages.size
+        val clampedPos = animatedPagePos.coerceIn(-0.18f, (pages.size - 1) + 0.18f)
+
+        // Liquid sliding active indicator pill!
+        val pillL = segRect.left + 3f * density + clampedPos * tabW
+        val stretch = (abs(clampedPos - activePageIndex) * 8f * density).coerceAtMost(10f * density)
+        fillPaint.color = BloopColors.NIGHT_ACCENT_VIOLET
+        canvas.drawRoundRect(
+            pillL - stretch * 0.4f,
+            segRect.top + 3f * density,
+            pillL + tabW + stretch * 0.4f,
+            segRect.bottom - 3f * density,
+            (barH - 6f * density) * 0.5f,
+            (barH - 6f * density) * 0.5f,
+            fillPaint
+        )
+
+        chipPaint.textSize = 10f * density
+        pages.forEachIndexed { idx, p ->
+            val rLeft = segRect.left + 3f * density + idx * tabW
+            val tRect = RectF(rLeft, segRect.top, rLeft + tabW, segRect.bottom)
+            val closeness = (1f - abs(clampedPos - idx)).coerceIn(0f, 1f)
+            chipPaint.color = BloopColors.blend(BloopColors.ISLAND_TEXT_MUTED, 0xFFFFFFFF.toInt(), closeness)
+            val baseline = tRect.centerY() - (chipPaint.ascent() + chipPaint.descent()) * 0.5f
+            canvas.drawText(p.label, tRect.centerX(), baseline, chipPaint)
+            addHit(tRect) { onSelectPage(idx) }
+        }
+
+        // Summon / Dock mint hero pill
+        drawPillButton(
+            canvas, summonRect,
+            if (isSummoned) "Dock" else "Summon",
+            if (isSummoned) 0x33FFFFFF else BloopColors.FOCUS_MINT_BRIGHT,
+            if (isSummoned) 0xFFFFFFFF.toInt() else BloopColors.ISLAND_CORE,
+            density
+        ) {
+            onRequestCollapse()
+            onRequestSummonToggle()
+        }
+
+        // Collapse chevron circle
+        val closeIdx = hitTargets.size
+        val closeScale = if (pressedIndex == closeIdx) 0.90f else 1f
+        val cs = canvas.save()
+        canvas.scale(closeScale, closeScale, closeRect.centerX(), closeRect.centerY())
+        fillPaint.color = 0x1AFFFFFF
+        canvas.drawCircle(closeRect.centerX(), closeRect.centerY(), closeSz * 0.5f, fillPaint)
+        strokePaint.color = BloopColors.ISLAND_TEXT_MUTED
+        strokePaint.strokeWidth = 2f * density
+        val ch = 4.2f * density
+        tmpPath.reset()
+        tmpPath.moveTo(closeRect.centerX() - ch, closeRect.centerY() + 1.6f * density)
+        tmpPath.lineTo(closeRect.centerX(), closeRect.centerY() - 2.6f * density)
+        tmpPath.lineTo(closeRect.centerX() + ch, closeRect.centerY() + 1.6f * density)
+        canvas.drawPath(tmpPath, strokePaint)
+        canvas.restoreToCount(cs)
+        addHit(closeRect) { onRequestCollapse() }
+
+        // === BODY AREA (smoothly clips and slides horizontally with animatedPagePos!) ===
+        val contentTop = topY + barH + 12f * density
+        val contentBottom = bounds.bottom - 14f * density
+        val contentLeft = bounds.left + pad
+        val contentRight = bounds.right - pad
+        val contentW = (contentRight - contentLeft).coerceAtLeast(100f)
+
+        val clipSave = canvas.save()
+        canvas.clipRect(contentLeft - 2f * density, contentTop - 2f * density, contentRight + 2f * density, contentBottom + 2f * density)
+
+        val safeIdx = activePageIndex.coerceIn(0, pages.lastIndex)
+        val slideOffset = (safeIdx - animatedPagePos) * (contentW * 0.35f)
+        canvas.translate(slideOffset, 0f)
+
+        when (pages[safeIdx]) {
+            DeckPage.NOW -> drawNowPage(canvas, contentLeft, contentTop, contentRight, contentBottom, state, mascotState, spriteFrame, density)
+            DeckPage.MEDIA -> drawMediaPage(canvas, contentLeft, contentTop, contentRight, contentBottom, state, mascotState, spriteFrame, density)
+            DeckPage.COMMS -> drawCommsPage(canvas, contentLeft, contentTop, contentRight, contentBottom, state, density)
+            DeckPage.DAY -> drawDayPage(canvas, contentLeft, contentTop, contentRight, contentBottom, state, mascotState, spriteFrame, density)
+            DeckPage.TOOLS -> drawToolsPage(canvas, contentLeft, contentTop, contentRight, contentBottom, state, density, isSummoned)
+        }
+        canvas.restoreToCount(clipSave)
+
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawNowPage(
+        canvas: Canvas, l: Float, t: Float, r: Float, b: Float,
+        state: IslandState, mascotState: MascotState, frame: Int, dp: Float
+    ) {
+        val settings = hub.repository.store.current
+        val locked = state.device.isLocked && settings.redactSensitiveOnLockScreen
+        val coat = CoatPalette.byId(settings.coatId)
+        val hat = HatAccessory.byId(settings.hatId)
+
+        var y = t
+        val heroH = 78f * dp
+        drawCardSurface(canvas, l, y, r, y + heroH, 20f * dp, 0x17FFFFFF, dp)
+
+        // Bloop pixel avatar framed softly
+        val avSz = 56f * dp
+        tmpRect2.set(l + 12f * dp, y + (heroH - avSz) * 0.5f, l + 12f * dp + avSz, y + (heroH + avSz) * 0.5f)
+        fillPaint.color = 0x12FFFFFF
+        canvas.drawRoundRect(tmpRect2, 16f * dp, 16f * dp, fillPaint)
+        spritePainter.drawMascotFrame(canvas, hub.spriteCache, mascotState, frame, coat, hat, tmpRect2)
+
+        val tx = tmpRect2.right + 12f * dp
+        val tw = r - tx - 14f * dp
+
+        when {
+            state.activeCall != null -> {
+                val c = state.activeCall!!
+                drawHeading(canvas, c.caller, tx, y + 29f * dp, tw, 15.5f * dp, BloopColors.FOCUS_MINT_BRIGHT)
+                drawText(canvas, c.subtitle, tx, y + 46f * dp, tw * 0.5f, 11f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+                var bx = r - 12f * dp
+                c.declineAction?.let { d ->
+                    bx -= 68f * dp
+                    drawPillButton(canvas, RectF(bx, y + 40f * dp, bx + 68f * dp, y + 68f * dp), "End", BloopColors.ALERT_CORAL, 0xFFFFFFFF.toInt(), dp) {
+                        BloopNotificationListener.sendAction(context, d)
+                    }
+                    bx -= 8f * dp
+                }
+                c.answerAction?.let { a ->
+                    bx -= 74f * dp
+                    drawPillButton(canvas, RectF(bx, y + 40f * dp, bx + 74f * dp, y + 68f * dp), "Answer", BloopColors.FOCUS_MINT_BRIGHT, BloopColors.ISLAND_CORE, dp) {
+                        BloopNotificationListener.sendAction(context, a)
+                    }
+                }
+            }
+            state.activeOtp != null -> {
+                val otp = state.activeOtp!!
+                drawHeading(canvas, if (locked) "Code hidden" else otp.code, tx, y + 34f * dp, tw - 78f * dp, 20f * dp, BloopColors.GLOW_AMBER)
+                drawText(canvas, "Verification · ${otp.sourceApp}", tx, y + 54f * dp, tw - 78f * dp, 11f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+                if (!locked) {
+                    drawPillButton(canvas, RectF(r - 84f * dp, y + 22f * dp, r - 12f * dp, y + 56f * dp), "Copy", BloopColors.FOCUS_MINT_BRIGHT, BloopColors.ISLAND_CORE, dp) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("OTP", otp.code))
+                        hub.eventBus.clearOtp()
+                        Toast.makeText(context, "Copied ${otp.code}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            state.activeAlarm != null -> {
+                val al = state.activeAlarm!!
+                drawHeading(canvas, al.title, tx, y + 28f * dp, tw, 15.5f * dp, BloopColors.ALERT_CORAL)
+                al.snoozeAction?.let { s ->
+                    drawPillButton(canvas, RectF(tx, y + 40f * dp, tx + 76f * dp, y + 66f * dp), "Snooze", 0x26FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                        BloopNotificationListener.sendAction(context, s)
+                    }
+                }
+                al.dismissAction?.let { d ->
+                    drawPillButton(canvas, RectF(tx + 84f * dp, y + 40f * dp, tx + 162f * dp, y + 66f * dp), "Stop", BloopColors.ALERT_CORAL, 0xFFFFFFFF.toInt(), dp) {
+                        BloopNotificationListener.sendAction(context, d)
+                    }
+                }
+            }
+            state.activeNav != null -> {
+                val nav = state.activeNav!!
+                drawHeading(canvas, nav.distanceText, tx, y + 32f * dp, tw, 16f * dp, BloopColors.HYDRATE_SKY_NIGHT)
+                drawText(canvas, nav.instruction, tx, y + 52f * dp, tw, 11.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+                addHit(RectF(l, y, r, y + heroH)) {
+                    BloopNotificationListener.sendPendingIntent(context, nav.contentIntent)
+                    onRequestCollapse()
+                }
+            }
+            state.activeProgress != null -> {
+                val pr = state.activeProgress!!
+                val pct = (pr.progress * 100 / pr.max.coerceAtLeast(1)).coerceIn(0, 100)
+                drawHeading(canvas, pr.title, tx, y + 27f * dp, tw - 48f * dp, 14f * dp, BloopColors.ISLAND_TEXT)
+                drawHeading(canvas, "$pct%", r - 54f * dp, y + 27f * dp, 42f * dp, 14f * dp, BloopColors.FOCUS_MINT_BRIGHT)
+                val barY = y + 38f * dp
+                fillPaint.color = 0x22FFFFFF
+                canvas.drawRoundRect(tx, barY, r - 14f * dp, barY + 7f * dp, 4f * dp, 4f * dp, fillPaint)
+                fillPaint.color = BloopColors.FOCUS_MINT_BRIGHT
+                canvas.drawRoundRect(tx, barY, tx + (r - 14f * dp - tx) * (pct / 100f), barY + 7f * dp, 4f * dp, 4f * dp, fillPaint)
+                drawText(canvas, pr.subtitle.ifEmpty { pr.etaText }, tx, y + 60f * dp, tw, 10.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+            }
+            else -> {
+                val blk = state.currentBlock
+                val title = when {
+                    blk != null -> blk.title
+                    state.device.isCharging -> "Charging · ${state.device.batteryPercent}%" +
+                        if (state.device.temperatureC > 1f) " (${state.device.temperatureC.toInt()}°C)" else ""
+                    state.device.batteryPercent <= 15 -> "Low battery · ${state.device.batteryPercent}%"
+                    state.sky.isLiveWeather && state.sky.temperatureC != null ->
+                        "${state.sky.phase.label} · ${state.sky.temperatureC}°C ${state.sky.weather.label}"
+                    else -> "All calm around Bloop"
+                }
+                val titleColor = if (!state.device.isCharging && state.device.batteryPercent <= 15 && blk == null) {
+                    BloopColors.ALERT_CORAL
+                } else BloopColors.ISLAND_TEXT
+                drawHeading(canvas, title, tx, y + 31f * dp, tw, 15.5f * dp, titleColor)
+                val sub = if (state.waterDue) "Water check waiting on Day tab"
+                else "${state.chats.size} chats  ·  ${state.emails.size} mail  ·  ${state.device.batteryPercent}% batt" +
+                    if (state.device.powerSaveMode) " · Saver" else ""
+                drawText(canvas, sub, tx, y + 51f * dp, tw, 11f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+            }
+        }
+
+        // Priority Feed (sorted bottom section with Clear All cleanly above rows)
+        y += heroH + 8f * dp
+        val feed = state.alerts.take(2)
+        if (feed.isEmpty()) {
+            val rowH = 44f * dp
+            drawCardSurface(canvas, l, y, r, min(b, y + rowH), 16f * dp, 0x0EFFFFFF, dp)
+            drawText(canvas, "No unread alerts right now. Swipe tabs for Media, Chats, Mail & Day.", l + 14f * dp, y + 26f * dp, r - l - 28f * dp, 10.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+        } else {
+            val headerSpace = if (state.alerts.size > 1) 18f * dp else 0f
+            if (state.alerts.size > 1) {
+                drawText(canvas, "Alerts (${state.alerts.size})", l + 4f * dp, y + 11f * dp, 120f * dp, 9.5f * dp, BloopColors.ISLAND_TEXT_MUTED, true)
+                drawPillButton(canvas, RectF(r - 66f * dp, y - 2f * dp, r, y + 14f * dp), "Clear all", 0x1EFFFFFF, BloopColors.ISLAND_TEXT_MUTED, dp) {
+                    state.alerts.toList().forEach { BloopNotificationListener.dismissNotification(it.key) }
+                }
+            }
+            y += headerSpace
+            val rowH = ((b - y - if (feed.size > 1) 6f * dp else 0f) / feed.size).coerceIn(36f * dp, 48f * dp)
+            for (al in feed) {
+                if (y + rowH > b + 4f * dp) break
+                drawCardSurface(canvas, l, y, r, y + rowH, 16f * dp, 0x15FFFFFF, dp)
+                // Real app icon + app name + ALERT kind badge!
+                val iconSz = 20f * dp
+                val ix = l + 10f * dp
+                val iy = y + (rowH - iconSz) * 0.5f
+                val appIcon = loadIcon(al.packageName)
+                if (appIcon != null) {
+                    appIcon.setBounds(ix.toInt(), iy.toInt(), (ix + iconSz).toInt(), (iy + iconSz).toInt())
+                    appIcon.draw(canvas)
+                } else {
+                    fillPaint.color = BloopColors.NIGHT_ACCENT_VIOLET
+                    canvas.drawCircle(ix + iconSz * 0.5f, iy + iconSz * 0.5f, 5f * dp, fillPaint)
+                }
+                val age = formatRelativeAge(al.timestampMs)
+                val txRow = ix + iconSz + 8f * dp
+                val hideAl = locked || al.isLockedContent
+                drawText(canvas, if (hideAl) "${al.appLabel} · $age" else "${al.appLabel} · ${al.title}", txRow, y + rowH * 0.42f, r - txRow - 88f * dp, 11f * dp, BloopColors.ISLAND_TEXT, true)
+                drawKindTag(canvas, r - 84f * dp, y + rowH * 0.42f - 10f * dp, if (al.isLockedContent) "LOCKED" else "ALERT", if (al.isLockedContent) BloopColors.GLOW_AMBER else BloopColors.NIGHT_ACCENT_VIOLET, dp)
+                drawText(canvas, if (hideAl) "New notification" else "${al.text} · $age", txRow, y + rowH * 0.78f, r - txRow - 44f * dp, 9.6f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+                val xBtn = RectF(r - 34f * dp, y + (rowH - 22f * dp) * 0.5f, r - 12f * dp, y + (rowH + 22f * dp) * 0.5f)
+                drawCloseIconButton(canvas, xBtn, dp) { BloopNotificationListener.dismissNotification(al.key) }
+                addHit(RectF(l, y, r - 40f * dp, y + rowH)) {
+                    BloopNotificationListener.sendPendingIntent(context, al.contentIntent)
+                    onRequestCollapse()
+                }
+                y += rowH + 6f * dp
+            }
+        }
+    }
+
+    private fun drawMediaPage(
+        canvas: Canvas, l: Float, t: Float, r: Float, b: Float,
+        state: IslandState, mascotState: MascotState, frame: Int, dp: Float
+    ) {
+        val m = state.media
+        if (m == null) {
+            drawCardSurface(canvas, l, t, r, b, 22f * dp, 0x14FFFFFF, dp)
+            val cx = (l + r) * 0.5f
+            val cy = (t + b) * 0.44f
+            tmpRect2.set(cx - 34f * dp, cy - 34f * dp, cx + 34f * dp, cy + 34f * dp)
+            spritePainter.drawMascotFrame(
+                canvas, hub.spriteCache, mascotState, frame,
+                CoatPalette.byId(hub.repository.store.current.coatId),
+                HatAccessory.byId(hub.repository.store.current.hatId),
+                tmpRect2
+            )
+            chipPaint.color = BloopColors.ISLAND_TEXT_MUTED
+            chipPaint.textSize = 12f * dp
+            canvas.drawText("Play Spotify, YT Music or any audio to control it here", cx, cy + 52f * dp, chipPaint)
+            return
+        }
+
+        val tintBg = BloopColors.blend(0xFF0A0C12.toInt(), m.accentColor, 0.30f)
+        drawCardSurface(canvas, l, t, r, b, 22f * dp, tintBg, dp)
+
+        // Album Art with crisp squircle clip
+        val artSz = 64f * dp
+        val artRect = RectF(l + 14f * dp, t + 14f * dp, l + 14f * dp + artSz, t + 14f * dp + artSz)
+        if (m.albumArt != null && !m.albumArt!!.isRecycled) {
+            val save = canvas.save()
+            tmpPath.reset()
+            tmpPath.addRoundRect(artRect, 16f * dp, 16f * dp, Path.Direction.CW)
+            canvas.clipPath(tmpPath)
+            canvas.drawBitmap(m.albumArt!!, null, artRect, null)
+            canvas.restoreToCount(save)
+        } else {
+            fillPaint.color = m.accentColor
+            canvas.drawRoundRect(artRect, 16f * dp, 16f * dp, fillPaint)
+            spritePainter.drawMascotFrame(
+                canvas, hub.spriteCache, MascotState.MUSIC_BOP, frame,
+                CoatPalette.byId(hub.repository.store.current.coatId), HatAccessory.NONE, artRect
+            )
+        }
+        addHit(artRect) { hub.mediaBridge.openSourceApp(); onRequestCollapse() }
+
+        val tx = artRect.right + 14f * dp
+        val tw = r - tx - 68f * dp
+        drawHeading(canvas, m.title, tx, t + 34f * dp, tw, 15.5f * dp, 0xFFFFFFFF.toInt())
+        drawText(canvas, m.artist, tx, t + 53f * dp, tw, 11.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+
+        // Animated mini EQ wave bars next to Audio button when playing!
+        if (m.isPlaying) {
+            fillPaint.color = m.accentColor
+            val eqBaseX = r - 102f * dp
+            val eqCy = t + 30f * dp
+            val tSec = android.os.SystemClock.uptimeMillis() / 160.0
+            for (i in 0 until 4) {
+                val barH = (4f + abs(sin(tSec + i * 1.15)).toFloat() * 11f) * dp
+                canvas.drawRoundRect(eqBaseX + i * 4.5f * dp, eqCy - barH * 0.5f, eqBaseX + i * 4.5f * dp + 2.6f * dp, eqCy + barH * 0.5f, 2f * dp, 2f * dp, fillPaint)
+            }
+        }
+
+        // Output device switcher button
+        val outRect = RectF(r - 60f * dp, t + 16f * dp, r - 14f * dp, t + 42f * dp)
+        drawPillButton(canvas, outRect, "Audio", 0x26FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+            hub.mediaBridge.openOutputSwitcher()
+        }
+        if (state.mediaSessions.size > 1) {
+            drawPillButton(canvas, RectF(r - 60f * dp, t + 48f * dp, r - 14f * dp, t + 72f * dp), "Next ${state.mediaSessions.size}", 0x1EFFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                hub.mediaBridge.cycleSession(1)
+            }
+        }
+
+        // Scrub Seekbar with timestamps
+        val pos = m.estimatedPositionMs()
+        val seekY = t + 92f * dp
+        val seekRect = RectF(l + 16f * dp, seekY - 12f * dp, r - 16f * dp, seekY + 14f * dp)
+        seekBarRect = seekRect
+        val frac = if (m.durationMs > 0) (pos.toFloat() / m.durationMs).coerceIn(0f, 1f) else 0f
+        fillPaint.color = 0x2BFFFFFF
+        canvas.drawRoundRect(seekRect.left, seekY, seekRect.right, seekY + 5.5f * dp, 3f * dp, 3f * dp, fillPaint)
+        fillPaint.color = m.accentColor
+        val fillX = seekRect.left + seekRect.width() * frac
+        canvas.drawRoundRect(seekRect.left, seekY, fillX.coerceAtLeast(seekRect.left + 6f * dp), seekY + 5.5f * dp, 3f * dp, 3f * dp, fillPaint)
+        fillPaint.color = 0xFFFFFFFF.toInt()
+        canvas.drawCircle(fillX, seekY + 2.8f * dp, 6f * dp, fillPaint)
+
+        drawText(canvas, formatMmSs(pos), seekRect.left, seekY + 18f * dp, 50f * dp, 9.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+        drawText(canvas, formatMmSs(m.durationMs), seekRect.right - 34f * dp, seekY + 18f * dp, 44f * dp, 9.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+
+        // Centered Vector Transport Controls + quick -15s / +15s seek buttons (clean bottom clearance!)
+        val cy = b - 28f * dp
+        val cx = (l + r) * 0.5f
+        drawPillButton(canvas, RectF(cx - 134f * dp, cy - 14f * dp, cx - 94f * dp, cy + 14f * dp), "-15", 0x1AFFFFFF, BloopColors.ISLAND_TEXT_MUTED, dp) {
+            hub.mediaBridge.seekTo((pos - 15_000L).coerceAtLeast(0L))
+        }
+        drawVectorCircleBtn(canvas, cx - 64f * dp, cy, 18f * dp, 0x20FFFFFF, dp, "prev") { hub.mediaBridge.previous() }
+        drawVectorCircleBtn(canvas, cx, cy, 22f * dp, 0xFFFFFFFF.toInt(), dp, if (m.isPlaying) "pause" else "play") { hub.mediaBridge.togglePlayPause() }
+        drawVectorCircleBtn(canvas, cx + 64f * dp, cy, 18f * dp, 0x20FFFFFF, dp, "next") { hub.mediaBridge.next() }
+        drawPillButton(canvas, RectF(cx + 94f * dp, cy - 14f * dp, cx + 134f * dp, cy + 14f * dp), "+15", 0x1AFFFFFF, BloopColors.ISLAND_TEXT_MUTED, dp) {
+            hub.mediaBridge.seekTo((pos + 15_000L).coerceAtMost(m.durationMs.coerceAtLeast(pos + 15_000L)))
+        }
+    }
+
+    private fun drawCommsPage(
+        canvas: Canvas, l: Float, t: Float, r: Float, b: Float,
+        state: IslandState, dp: Float
+    ) {
+        val settings = hub.repository.store.current
+        val locked = state.device.isLocked && settings.redactSensitiveOnLockScreen
+
+        // Clean 2-pill sub-switcher so Chats and Gmail get generous breathing room!
+        val subW = ((r - l) - 8f * dp) * 0.5f
+        val subH = 28f * dp
+        drawPillButton(
+            canvas, RectF(l, t, l + subW, t + subH),
+            "Chats (${state.chats.size})",
+            if (commsSubTab == 0) 0x30FFFFFF else 0x12FFFFFF,
+            if (commsSubTab == 0) BloopColors.HYDRATE_SKY_NIGHT else BloopColors.ISLAND_TEXT_MUTED,
+            dp
+        ) { commsSubTab = 0 }
+        drawPillButton(
+            canvas, RectF(l + subW + 8f * dp, t, r, t + subH),
+            "Mail (${state.emails.size})",
+            if (commsSubTab == 1) 0x30FFFFFF else 0x12FFFFFF,
+            if (commsSubTab == 1) BloopColors.GLOW_AMBER else BloopColors.ISLAND_TEXT_MUTED,
+            dp
+        ) { commsSubTab = 1 }
+
+        var y = t + subH + 10f * dp
+        if (commsSubTab == 0) {
+            val chats = state.chats.take(2)
+            if (chats.isEmpty()) {
+                drawCardSurface(canvas, l, y, r, b, 18f * dp, 0x12FFFFFF, dp)
+                chipPaint.color = BloopColors.ISLAND_TEXT_MUTED
+                chipPaint.textSize = 11.5f * dp
+                canvas.drawText("No unread WhatsApp, Telegram, or DM threads", (l + r) * 0.5f, (y + b) * 0.5f, chipPaint)
+                return
+            }
+            val availH = (b - y).coerceAtLeast(64f * dp)
+            val cardH = if (chats.size == 1) availH else ((availH - 8f * dp) * 0.5f)
+            val maxLines = if (chats.size == 1) 3 else 1
+            for (chat in chats) {
+                drawCardSurface(canvas, l, y, r, y + cardH, 18f * dp, 0x16FFFFFF, dp)
+                // Real contact avatar (clipped circular) with tiny app icon badge in corner!
+                val avR = 15f * dp
+                val avCx = l + 24f * dp
+                val avCy = y + 24f * dp
+                if (!locked && chat.avatar != null && !chat.avatar!!.isRecycled) {
+                    val saveAv = canvas.save()
+                    tmpPath.reset()
+                    tmpPath.addCircle(avCx, avCy, avR, Path.Direction.CW)
+                    canvas.clipPath(tmpPath)
+                    tmpRect2.set(avCx - avR, avCy - avR, avCx + avR, avCy + avR)
+                    canvas.drawBitmap(chat.avatar!!, null, tmpRect2, null)
+                    canvas.restoreToCount(saveAv)
+                } else {
+                    fillPaint.color = BloopColors.NIGHT_ACCENT_VIOLET
+                    canvas.drawCircle(avCx, avCy, avR, fillPaint)
+                    chipPaint.color = 0xFFFFFFFF.toInt()
+                    chipPaint.textSize = 11.5f * dp
+                    canvas.drawText(chat.title.take(1).uppercase(), avCx, avCy - (chipPaint.ascent() + chipPaint.descent()) * 0.5f, chipPaint)
+                }
+                // App icon badge tucked onto bottom-right of avatar
+                loadIcon(chat.packageName)?.let { appD ->
+                    val bSz = 13f * dp
+                    appD.setBounds((avCx + avR - bSz + 3f * dp).toInt(), (avCy + avR - bSz + 2f * dp).toInt(), (avCx + avR + 3f * dp).toInt(), (avCy + avR + 2f * dp).toInt())
+                    appD.draw(canvas)
+                }
+
+                // Header: Sender · App · Kind badge · Age · Close X
+                val cAge = formatRelativeAge(chat.timestampMs)
+                val hideChat = locked || chat.isLockedContent
+                val kindLbl = when {
+                    chat.isLockedContent -> "LOCKED"
+                    chat.isGroup -> "GROUP"
+                    else -> "CHAT"
+                }
+                val kindCol = if (chat.isLockedContent) BloopColors.GLOW_AMBER else BloopColors.HYDRATE_SKY_NIGHT
+                val headX = l + 47f * dp
+                val rightReserve = 88f * dp
+                drawHeading(canvas, if (hideChat) chat.appLabel else chat.title, headX, y + 20f * dp, r - headX - rightReserve, 12.5f * dp, 0xFFFFFFFF.toInt())
+                drawKindTag(canvas, r - 84f * dp, y + 10f * dp, kindLbl, kindCol, dp)
+                drawText(canvas, "${chat.appLabel} · $cAge", headX, y + 32f * dp, r - headX - 42f * dp, 9.2f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+                drawCloseIconButton(canvas, RectF(r - 30f * dp, y + 10f * dp, r - 10f * dp, y + 30f * dp), dp) {
+                    BloopNotificationListener.dismissNotification(chat.key)
+                }
+
+                // Expanded wrapped message body (shows multiple recent lines when 1 chat!)
+                val bodyTop = y + 39f * dp
+                val bodyText = if (hideChat) "New notification received" else if (chats.size == 1 && chat.lines.size > 1) {
+                    chat.lines.takeLast(3).joinToString(" · ") {
+                        if (chat.isGroup && it.sender.isNotBlank()) "${it.sender}: ${it.text}" else it.text
+                    }
+                } else chat.latestText
+                drawWrappedText(canvas, bodyText, l + 14f * dp, bodyTop, r - l - 28f * dp, 10.8f * dp, 0xFFE6EAF2.toInt(), maxLines)
+
+                // UNIFIED bottom action row: Quick chips on left + [Reply] [Read] RIGHT NEXT TO EACH OTHER!
+                val ay = y + cardH - 27f * dp
+                val btnH = 21f * dp
+                var rxRight = r - 10f * dp
+                if (!hideChat) {
+                    chat.markReadAction?.let { mr ->
+                        val rw = 48f * dp
+                        drawPillButton(canvas, RectF(rxRight - rw, ay, rxRight, ay + btnH), "Read", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.28f), BloopColors.FOCUS_MINT_BRIGHT, dp) {
+                            BloopNotificationListener.sendAction(context, mr)
+                            BloopNotificationListener.clearAfterAction(chat.key)
+                        }
+                        rxRight -= rw + 5f * dp
+                    }
+                }
+                if (chat.replyAction != null && !hideChat) {
+                    val repW = 50f * dp
+                    drawPillButton(canvas, RectF(rxRight - repW, ay, rxRight, ay + btnH), "Reply", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
+                        InlineReplyActivity.launchReply(context, chat.key, chat.title)
+                        onRequestCollapse()
+                    }
+                    rxRight -= repW + 6f * dp
+                } else if (chat.contentIntent != null) {
+                    val opW = 48f * dp
+                    drawPillButton(canvas, RectF(rxRight - opW, ay, rxRight, ay + btnH), "Open", 0x26FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                        BloopNotificationListener.sendPendingIntent(context, chat.contentIntent)
+                        onRequestCollapse()
+                    }
+                    rxRight -= opW + 6f * dp
+                }
+                if (!hideChat && chat.replyAction != null) {
+                    var qx = l + 12f * dp
+                    for (chip in settings.quickReplies.take(3)) {
+                        val cw = (chip.length * 6.0f + 18f).coerceIn(38f, 84f) * dp
+                        if (qx + cw > rxRight - 2f * dp) break
+                        drawPillButton(canvas, RectF(qx, ay, qx + cw, ay + btnH), chip, 0x20FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                            BloopNotificationListener.sendInlineReply(context, chat.replyAction, chip)
+                            BloopNotificationListener.clearAfterAction(chat.key)
+                            Toast.makeText(context, "Sent: $chip", Toast.LENGTH_SHORT).show()
+                        }
+                        qx += cw + 5f * dp
+                    }
+                }
+                y += cardH + 8f * dp
+            }
+        } else {
+            val mails = state.emails.take(2)
+            if (mails.isEmpty()) {
+                drawCardSurface(canvas, l, y, r, b, 18f * dp, 0x12FFFFFF, dp)
+                chipPaint.color = BloopColors.ISLAND_TEXT_MUTED
+                chipPaint.textSize = 11.5f * dp
+                canvas.drawText("Gmail inbox quiet (Tier 1 notification triage)", (l + r) * 0.5f, (y + b) * 0.5f, chipPaint)
+                return
+            }
+            val availH = (b - y).coerceAtLeast(64f * dp)
+            val cardH = if (mails.size == 1) availH else ((availH - 8f * dp) * 0.5f)
+            val maxLines = if (mails.size == 1) 3 else 1
+            for (mail in mails) {
+                drawCardSurface(canvas, l, y, r, y + cardH, 18f * dp, 0x16FFFFFF, dp)
+                loadIcon(mail.packageName)?.let { appD ->
+                    val sz = 18f * dp
+                    appD.setBounds((l + 12f * dp).toInt(), (y + 12f * dp).toInt(), (l + 12f * dp + sz).toInt(), (y + 12f * dp + sz).toInt())
+                    appD.draw(canvas)
+                }
+                val sender = if (mail.isLockedContent || locked) "Gmail" else if (mail.isVip) "★ ${mail.sender}" else mail.sender
+                val mAge = formatRelativeAge(mail.timestampMs)
+                drawHeading(canvas, sender, l + 36f * dp, y + 23f * dp, r - l - 134f * dp, 12.5f * dp, if (mail.isVip && !mail.isLockedContent) BloopColors.GLOW_AMBER else 0xFFFFFFFF.toInt())
+                drawKindTag(canvas, r - 92f * dp, y + 12f * dp, if (mail.isLockedContent) "LOCKED" else if (mail.isVip) "VIP MAIL" else "EMAIL", BloopColors.GLOW_AMBER, dp)
+                drawCloseIconButton(canvas, RectF(r - 30f * dp, y + 10f * dp, r - 10f * dp, y + 30f * dp), dp) {
+                    BloopNotificationListener.dismissNotification(mail.key)
+                }
+                drawWrappedText(
+                    canvas,
+                    if (locked || mail.isLockedContent) "New notification" else "${mail.subject} · ${mail.snippet} ($mAge)",
+                    l + 14f * dp, y + 35f * dp, r - l - 28f * dp, 10.3f * dp, BloopColors.ISLAND_TEXT_MUTED, maxLines
+                )
+
+                val ay = y + cardH - 27f * dp
+                var ax = l + 12f * dp
+                mail.archiveAction?.let { ar ->
+                    drawPillButton(canvas, RectF(ax, ay, ax + 62f * dp, ay + 21f * dp), "Archive", 0x22FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                        BloopNotificationListener.sendAction(context, ar)
+                        BloopNotificationListener.clearAfterAction(mail.key)
+                    }
+                    ax += 67f * dp
+                }
+                mail.markReadAction?.let { mr ->
+                    drawPillButton(canvas, RectF(ax, ay, ax + 50f * dp, ay + 21f * dp), "Read", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.25f), BloopColors.FOCUS_MINT_BRIGHT, dp) {
+                        BloopNotificationListener.sendAction(context, mr)
+                        BloopNotificationListener.clearAfterAction(mail.key)
+                    }
+                    ax += 55f * dp
+                }
+                mail.deleteAction?.let { del ->
+                    drawPillButton(canvas, RectF(ax, ay, ax + 56f * dp, ay + 21f * dp), "Delete", BloopColors.withAlpha(BloopColors.ALERT_CORAL, 0.34f), 0xFFFFFFFF.toInt(), dp) {
+                        BloopNotificationListener.sendAction(context, del)
+                        BloopNotificationListener.clearAfterAction(mail.key)
+                    }
+                }
+                drawPillButton(canvas, RectF(r - 62f * dp, ay, r - 10f * dp, ay + 21f * dp), "Open", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
+                    BloopNotificationListener.sendPendingIntent(context, mail.contentIntent)
+                    onRequestCollapse()
+                }
+                y += cardH + 8f * dp
+            }
+        }
+    }
+
+    private fun drawDayPage(
+        canvas: Canvas, l: Float, t: Float, r: Float, b: Float,
+        state: IslandState, mascotState: MascotState, frame: Int, dp: Float
+    ) {
+        val h = b - t
+        val dialSize = min(h, 134f * dp)
+        val cx = l + dialSize * 0.5f + 2f * dp
+        val cy = t + h * 0.5f
+        val rad = dialSize * 0.48f
+
+        fillPaint.color = 0x16FFFFFF
+        canvas.drawCircle(cx, cy, rad, fillPaint)
+        val zone = ZoneId.systemDefault()
+        val now = LocalTime.now(zone)
+        for (blk in state.calendarBlocks) {
+            val st = Instant.ofEpochMilli(blk.startMs).atZone(zone).toLocalTime()
+            val en = Instant.ofEpochMilli(blk.endMs).atZone(zone).toLocalTime()
+            val startMin = (st.hour % 12) * 60 + st.minute
+            val endMin = (en.hour % 12) * 60 + en.minute
+            val startAng = -90f + (startMin / 720f) * 360f
+            val sweep = (((endMin - startMin + 720) % 720).coerceAtLeast(18)) / 720f * 360f
+            fillPaint.color = BloopColors.withAlpha(blk.colorArgb, 0.88f)
+            tmpRect.set(cx - rad + 5f * dp, cy - rad + 5f * dp, cx + rad - 5f * dp, cy + rad - 5f * dp)
+            canvas.drawArc(tmpRect, startAng, sweep, true, fillPaint)
+        }
+        val handAng = Math.toRadians((-90f + ((now.hour % 12) * 60 + now.minute) / 720f * 360f).toDouble())
+        strokePaint.color = BloopColors.FOCUS_MINT_BRIGHT
+        strokePaint.strokeWidth = 2.4f * dp
+        canvas.drawLine(cx, cy, cx + cos(handAng).toFloat() * (rad - 6f * dp), cy + sin(handAng).toFloat() * (rad - 6f * dp), strokePaint)
+        strokePaint.color = 0x33FFFFFF
+        strokePaint.strokeWidth = 1.4f * dp
+        canvas.drawCircle(cx, cy, rad, strokePaint)
+
+        fillPaint.color = BloopColors.ISLAND_CORE
+        canvas.drawCircle(cx, cy, 20f * dp, fillPaint)
+        tmpRect2.set(cx - 18f * dp, cy - 18f * dp, cx + 18f * dp, cy + 18f * dp)
+        spritePainter.drawMascotFrame(
+            canvas, hub.spriteCache, mascotState, frame,
+            CoatPalette.byId(hub.repository.store.current.coatId),
+            HatAccessory.byId(hub.repository.store.current.hatId),
+            tmpRect2
+        )
+
+        val rx = l + dialSize + 14f * dp
+        val rw = r - rx
+
+        if (state.breathing.active) {
+            drawCardSurface(canvas, rx, t, r, b, 20f * dp, BloopColors.withAlpha(BloopColors.HYDRATE_SKY, 0.22f), dp)
+            // Live expanding breathing orb synced to phaseProgress01!
+            val orbFrac = when (state.breathing.phase) {
+                com.bloop.core.system.BreathingPhase.INHALE -> 0.45f + 0.55f * state.breathing.phaseProgress01
+                com.bloop.core.system.BreathingPhase.HOLD -> 1.0f
+                com.bloop.core.system.BreathingPhase.EXHALE -> 1.0f - 0.55f * state.breathing.phaseProgress01
+            }
+            val orbR = (14f + 16f * orbFrac) * dp
+            val orbCx = r - 38f * dp
+            val orbCy = (t + b) * 0.5f
+            fillPaint.color = BloopColors.withAlpha(BloopColors.HYDRATE_SKY_NIGHT, 0.22f)
+            canvas.drawCircle(orbCx, orbCy, orbR + 6f * dp, fillPaint)
+            fillPaint.color = BloopColors.withAlpha(BloopColors.HYDRATE_SKY_NIGHT, 0.55f)
+            canvas.drawCircle(orbCx, orbCy, orbR, fillPaint)
+
+            drawHeading(canvas, state.breathing.phase.label, rx + 14f * dp, t + 44f * dp, rw - 76f * dp, 17f * dp, BloopColors.HYDRATE_SKY_NIGHT)
+            drawText(canvas, "Cycle ${state.breathing.cycleIndex + 1} of ${state.breathing.totalCycles}", rx + 14f * dp, t + 66f * dp, rw - 76f * dp, 11.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+            drawPillButton(canvas, RectF(rx + 14f * dp, b - 42f * dp, rx + 104f * dp, b - 12f * dp), "Stop", 0x26FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                hub.timerEngine.stopBreathing()
+            }
+            return
+        }
+
+        // Top Card: Focus Timer
+        val timerH = 92f * dp
+        drawCardSurface(canvas, rx, t, r, t + timerH, 18f * dp, 0x16FFFFFF, dp)
+        if (state.timer.isRunning) {
+            pixelPaint.color = BloopColors.FOCUS_MINT_BRIGHT
+            PixelDigitFont.drawCentered(canvas, state.timer.formatted(), (rx + r) * 0.5f, t + 18f * dp, 4.4f * dp, pixelPaint)
+            val bw = (rw - 28f * dp) / 3f
+            val by = t + 54f * dp
+            drawPillButton(canvas, RectF(rx + 8f * dp, by, rx + 8f * dp + bw, by + 28f * dp), if (state.timer.isPaused) "Resume" else "Pause", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
+                hub.timerEngine.pauseOrResume()
+            }
+            drawPillButton(canvas, RectF(rx + 14f * dp + bw, by, rx + 14f * dp + bw * 2, by + 28f * dp), "+5m", 0x24FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                hub.timerEngine.addMinutes(5)
+            }
+            drawPillButton(canvas, RectF(rx + 20f * dp + bw * 2, by, r - 8f * dp, by + 28f * dp), "End", BloopColors.withAlpha(BloopColors.ALERT_CORAL, 0.4f), 0xFFFFFFFF.toInt(), dp) {
+                hub.timerEngine.cancel()
+            }
+        } else {
+            val head = state.upcomingBlock?.let { "${it.first.title} in ${it.second}m" }
+                ?: state.currentBlock?.title
+                ?: "Focus Session"
+            drawHeading(canvas, head, rx + 12f * dp, t + 24f * dp, rw - 24f * dp, 13.5f * dp, 0xFFFFFFFF.toInt())
+            val pw = (rw - 30f * dp) / 3f
+            listOf(15, 25, 45).forEachIndexed { idx, min ->
+                val bx = rx + 9f * dp + idx * (pw + 6f * dp)
+                drawPillButton(
+                    canvas, RectF(bx, t + 36f * dp, bx + pw, t + 68f * dp), "${min}m",
+                    if (min == 25) BloopColors.FOCUS_MINT_BRIGHT else 0x22FFFFFF,
+                    if (min == 25) BloopColors.ISLAND_CORE else 0xFFFFFFFF.toInt(),
+                    dp
+                ) { hub.timerEngine.start(min, "Focus") }
+            }
+            drawPillButton(canvas, RectF(rx + 9f * dp, t + 73f * dp, r - 9f * dp, t + 88f * dp), "Breathe 1 min", 0x00000000, BloopColors.HYDRATE_SKY_NIGHT, dp) {
+                hub.timerEngine.startBreathing()
+            }
+        }
+
+        // Bottom Card: Persistent Water Check
+        val wy = t + timerH + 8f * dp
+        val waterBg = if (state.waterDue) BloopColors.withAlpha(BloopColors.HYDRATE_SKY, 0.28f) else 0x16FFFFFF
+        drawCardSurface(canvas, rx, wy, r, b, 18f * dp, waterBg, dp)
+        val snap = hub.repository.snapshot.value
+        val wTitle = if (state.waterDue) "Did you drink water?" else "Hydration"
+        drawHeading(canvas, wTitle, rx + 12f * dp, wy + 22f * dp, rw - 82f * dp, 12.5f * dp, if (state.waterDue) BloopColors.HYDRATE_SKY_NIGHT else 0xFFFFFFFF.toInt())
+        drawText(canvas, "${snap.todayWaterGlasses} / ${hub.repository.store.current.water.dailyGoalGlasses} glasses today", rx + 12f * dp, wy + 36f * dp, rw - 82f * dp, 10f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+        drawPillButton(canvas, RectF(r - 70f * dp, wy + ((b - wy) - 26f * dp) * 0.5f, r - 10f * dp, wy + ((b - wy) + 26f * dp) * 0.5f), "Drank!", BloopColors.HYDRATE_SKY, BloopColors.ISLAND_CORE, dp) {
+            hub.timerEngine.confirmWater()
+        }
+    }
+
+    private fun drawToolsPage(
+        canvas: Canvas, l: Float, t: Float, r: Float, b: Float,
+        state: IslandState, dp: Float, isSummoned: Boolean
+    ) {
+        val dev = state.device
+        val totalW = r - l
+        val gap = 8f * dp
+        val tileW = (totalW - gap * 3f) / 4f
+        val tileH = 44f * dp
+
+        drawPillButton(
+            canvas, RectF(l, t, l + tileW, t + tileH),
+            if (dev.torchOn) "Torch On" else "Torch",
+            if (dev.torchOn) BloopColors.GLOW_AMBER else 0x1BFFFFFF,
+            if (dev.torchOn) BloopColors.ISLAND_CORE else 0xFFFFFFFF.toInt(), dp
+        ) { hub.deviceMonitor.toggleTorch() }
+
+        val ringer = when (dev.ringerMode) { 0 -> "Silent"; 1 -> "Vibrate"; else -> "Ring" }
+        drawPillButton(canvas, RectF(l + (tileW + gap), t, l + tileW * 2 + gap, t + tileH), ringer, 0x1BFFFFFF, 0xFFFFFFFF.toInt(), dp) {
+            hub.deviceMonitor.cycleRingerMode()
+        }
+        drawPillButton(
+            canvas, RectF(l + (tileW + gap) * 2, t, l + tileW * 3 + gap * 2, t + tileH),
+            if (dev.rotationLocked) "Locked" else "Rotate",
+            if (dev.rotationLocked) BloopColors.NIGHT_ACCENT_VIOLET else 0x1BFFFFFF,
+            0xFFFFFFFF.toInt(), dp
+        ) { hub.deviceMonitor.toggleRotationLock() }
+
+        drawPillButton(
+            canvas, RectF(l + (tileW + gap) * 3, t, r, t + tileH),
+            if (isSummoned) "Dock" else "Summon",
+            if (isSummoned) 0x2AFFFFFF else BloopColors.FOCUS_MINT_BRIGHT,
+            if (isSummoned) 0xFFFFFFFF.toInt() else BloopColors.ISLAND_CORE, dp
+        ) {
+            onRequestCollapse()
+            onRequestSummonToggle()
+        }
+
+        // Sleek glossy Volume & Brightness Sliders
+        val sY = t + tileH + 12f * dp
+        val halfW = (totalW - 10f * dp) * 0.5f
+        val volRect = RectF(l, sY, l + halfW, sY + 34f * dp)
+        volumeBarRect = volRect
+        drawGlossSlider(canvas, volRect, dev.volumePercent, "Volume ${dev.volumePercent}%", BloopColors.NIGHT_ACCENT_VIOLET, dp)
+
+        val briRect = RectF(l + halfW + 10f * dp, sY, r, sY + 34f * dp)
+        brightnessBarRect = briRect
+        drawGlossSlider(canvas, briRect, dev.brightnessPercent, "Light ${dev.brightnessPercent}%", BloopColors.GLOW_AMBER, dp)
+
+        // Bottom Utility Shelf
+        val shelfY = sY + 46f * dp
+        drawPillButton(canvas, RectF(l, shelfY, l + 72f * dp, shelfY + 32f * dp), "+ Note", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
+            InlineReplyActivity.launchNote(context)
+            onRequestCollapse()
+        }
+        drawPillButton(canvas, RectF(l + 78f * dp, shelfY, l + 126f * dp, shelfY + 32f * dp), "Wi-Fi", 0x1EFFFFFF, 0xFFFFFFFF.toInt(), dp) {
+            hub.deviceMonitor.openSystemPanel(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+            onRequestCollapse()
+        }
+        drawPillButton(canvas, RectF(l + 132f * dp, shelfY, l + 170f * dp, shelfY + 32f * dp), "BT", 0x1EFFFFFF, BloopColors.HYDRATE_SKY_NIGHT, dp) {
+            hub.deviceMonitor.openSystemPanel(Settings.ACTION_BLUETOOTH_SETTINGS)
+            onRequestCollapse()
+        }
+        var px = l + 176f * dp
+        val mimoPkg = listOf("com.mimo.app", "com.mimo.app.debug").firstOrNull {
+            context.packageManager.getLaunchIntentForPackage(it) != null
+        }
+        if (mimoPkg != null) {
+            drawPillButton(canvas, RectF(px, shelfY, px + 56f * dp, shelfY + 32f * dp), "Mimo", 0x458F75FF, 0xFFFFFFFF.toInt(), dp) {
+                hub.deviceMonitor.launchPackage(mimoPkg)
+                onRequestCollapse()
+            }
+            px += 64f * dp
+        }
+        val iconSz = 30f * dp
+        for (pkg in hub.repository.store.current.pinnedAppPackages.take(5)) {
+            if (px + iconSz > r) break
+            val rect = RectF(px, shelfY + 1f * dp, px + iconSz, shelfY + 1f * dp + iconSz)
+            loadIcon(pkg)?.let {
+                it.setBounds(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())
+                it.draw(canvas)
+            }
+            addHit(rect) {
+                hub.deviceMonitor.launchPackage(pkg)
+                onRequestCollapse()
+            }
+            px += iconSz + 6f * dp
+        }
+    }
+
+    private fun drawCardSurface(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, rad: Float, color: Int, dp: Float) {
+        tmpRect.set(l, t, r, b)
+        fillPaint.color = color
+        canvas.drawRoundRect(tmpRect, rad, rad, fillPaint)
+        strokePaint.color = 0x14FFFFFF
+        strokePaint.strokeWidth = 1f * dp
+        canvas.drawRoundRect(tmpRect, rad, rad, strokePaint)
+    }
+
+    private fun drawPillButton(
+        canvas: Canvas, rect: RectF, label: String, bg: Int, fg: Int, dp: Float, onClick: () -> Unit
+    ) {
+        val idx = hitTargets.size
+        val scale = if (pressedIndex == idx) 0.93f else 1f
+        val save = canvas.save()
+        canvas.scale(scale, scale, rect.centerX(), rect.centerY())
+        fillPaint.color = bg
+        canvas.drawRoundRect(rect, rect.height() * 0.5f, rect.height() * 0.5f, fillPaint)
+        chipPaint.color = fg
+        chipPaint.textSize = 10.5f * dp
+        canvas.drawText(label, rect.centerX(), rect.centerY() - (chipPaint.ascent() + chipPaint.descent()) * 0.5f, chipPaint)
+        canvas.restoreToCount(save)
+        addHit(rect, onClick)
+    }
+
+    private fun drawVectorCircleBtn(
+        canvas: Canvas, cx: Float, cy: Float, r: Float, bg: Int, dp: Float, icon: String, onClick: () -> Unit
+    ) {
+        val rect = RectF(cx - r, cy - r, cx + r, cy + r)
+        val idx = hitTargets.size
+        val scale = if (pressedIndex == idx) 0.89f else 1f
+        val save = canvas.save()
+        canvas.scale(scale, scale, cx, cy)
+        fillPaint.color = bg
+        canvas.drawCircle(cx, cy, r, fillPaint)
+        val fg = if (bg == 0xFFFFFFFF.toInt()) BloopColors.ISLAND_CORE else 0xFFFFFFFF.toInt()
+        fillPaint.color = fg
+        strokePaint.color = fg
+        strokePaint.strokeWidth = 2.2f * dp
+        when (icon) {
+            "play" -> {
+                tmpPath.reset()
+                tmpPath.moveTo(cx - r * 0.22f, cy - r * 0.34f)
+                tmpPath.lineTo(cx + r * 0.36f, cy)
+                tmpPath.lineTo(cx - r * 0.22f, cy + r * 0.34f)
+                tmpPath.close()
+                canvas.drawPath(tmpPath, fillPaint)
+            }
+            "pause" -> {
+                val bw = r * 0.16f
+                val bh = r * 0.38f
+                canvas.drawRoundRect(cx - r * 0.28f, cy - bh, cx - r * 0.28f + bw, cy + bh, bw * 0.4f, bw * 0.4f, fillPaint)
+                canvas.drawRoundRect(cx + r * 0.12f, cy - bh, cx + r * 0.12f + bw, cy + bh, bw * 0.4f, bw * 0.4f, fillPaint)
+            }
+            "next" -> {
+                tmpPath.reset()
+                tmpPath.moveTo(cx - r * 0.28f, cy - r * 0.28f)
+                tmpPath.lineTo(cx + r * 0.14f, cy)
+                tmpPath.lineTo(cx - r * 0.28f, cy + r * 0.28f)
+                tmpPath.close()
+                canvas.drawPath(tmpPath, fillPaint)
+                canvas.drawLine(cx + r * 0.24f, cy - r * 0.28f, cx + r * 0.24f, cy + r * 0.28f, strokePaint)
+            }
+            "prev" -> {
+                tmpPath.reset()
+                tmpPath.moveTo(cx + r * 0.28f, cy - r * 0.28f)
+                tmpPath.lineTo(cx - r * 0.14f, cy)
+                tmpPath.lineTo(cx + r * 0.28f, cy + r * 0.28f)
+                tmpPath.close()
+                canvas.drawPath(tmpPath, fillPaint)
+                canvas.drawLine(cx - r * 0.24f, cy - r * 0.28f, cx - r * 0.24f, cy + r * 0.28f, strokePaint)
+            }
+        }
+        canvas.restoreToCount(save)
+        addHit(rect, onClick)
+    }
+
+    private fun drawCloseIconButton(canvas: Canvas, rect: RectF, dp: Float, onClick: () -> Unit) {
+        fillPaint.color = 0x1EFFFFFF
+        canvas.drawCircle(rect.centerX(), rect.centerY(), rect.height() * 0.5f, fillPaint)
+        strokePaint.color = BloopColors.ISLAND_TEXT_MUTED
+        strokePaint.strokeWidth = 1.8f * dp
+        val d = 3.8f * dp
+        canvas.drawLine(rect.centerX() - d, rect.centerY() - d, rect.centerX() + d, rect.centerY() + d, strokePaint)
+        canvas.drawLine(rect.centerX() + d, rect.centerY() - d, rect.centerX() - d, rect.centerY() + d, strokePaint)
+        addHit(rect, onClick)
+    }
+
+    private fun drawGlossSlider(canvas: Canvas, rect: RectF, percent: Int, label: String, color: Int, dp: Float) {
+        fillPaint.color = 0x1AFFFFFF
+        canvas.drawRoundRect(rect, rect.height() * 0.5f, rect.height() * 0.5f, fillPaint)
+        val fw = (rect.width() * (percent.coerceIn(0, 100) / 100f)).coerceAtLeast(rect.height())
+        fillPaint.color = BloopColors.withAlpha(color, 0.78f)
+        canvas.drawRoundRect(rect.left, rect.top, rect.left + fw, rect.bottom, rect.height() * 0.5f, rect.height() * 0.5f, fillPaint)
+        chipPaint.color = 0xFFFFFFFF.toInt()
+        chipPaint.textSize = 10.5f * dp
+        canvas.drawText(label, rect.centerX(), rect.centerY() - (chipPaint.ascent() + chipPaint.descent()) * 0.5f, chipPaint)
+    }
+
+    private fun drawHeading(canvas: Canvas, raw: String, x: Float, baselineY: Float, maxW: Float, sizePx: Float, color: Int) {
+        headingPaint.textSize = sizePx
+        headingPaint.color = color
+        val ell = TextUtils.ellipsize(raw, headingPaint, maxW.coerceAtLeast(10f), TextUtils.TruncateAt.END).toString()
+        canvas.drawText(ell, x, baselineY, headingPaint)
+    }
+
+    private fun drawText(canvas: Canvas, raw: String, x: Float, baselineY: Float, maxW: Float, sizePx: Float, color: Int, bold: Boolean) {
+        val p = if (bold) textPaint else mutedPaint
+        p.textSize = sizePx
+        p.color = color
+        val ell = TextUtils.ellipsize(raw, p, maxW.coerceAtLeast(10f), TextUtils.TruncateAt.END).toString()
+        canvas.drawText(ell, x, baselineY, p)
+    }
+
+    private fun drawKindTag(canvas: Canvas, x: Float, topY: Float, label: String, color: Int, dp: Float) {
+        chipPaint.textSize = 8.2f * dp
+        val tw = chipPaint.measureText(label)
+        val pw = tw + 10f * dp
+        val ph = 15f * dp
+        fillPaint.color = BloopColors.withAlpha(color, 0.22f)
+        canvas.drawRoundRect(x, topY, x + pw, topY + ph, ph * 0.5f, ph * 0.5f, fillPaint)
+        chipPaint.color = color
+        canvas.drawText(label, x + pw * 0.5f, topY + ph * 0.5f - (chipPaint.ascent() + chipPaint.descent()) * 0.5f, chipPaint)
+    }
+
+    private fun drawWrappedText(
+        canvas: Canvas, raw: String, x: Float, topY: Float, widthPx: Float, sizePx: Float, color: Int, maxLines: Int
+    ) {
+        if (raw.isEmpty() || widthPx <= 12f) return
+        mutedPaint.textSize = sizePx
+        mutedPaint.color = color
+        val layout = StaticLayout.Builder.obtain(raw, 0, raw.length, mutedPaint, widthPx.toInt())
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(maxLines.coerceAtLeast(1))
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .setLineSpacing(2f, 1.05f)
+            .build()
+        val save = canvas.save()
+        canvas.translate(x, topY)
+        layout.draw(canvas)
+        canvas.restoreToCount(save)
+    }
+
+    private fun formatMmSs(ms: Long): String {
+        val sec = (ms / 1000L).coerceAtLeast(0L)
+        return "%d:%02d".format(sec / 60, sec % 60)
+    }
+
+    private fun formatRelativeAge(tsMs: Long): String {
+        val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> "now"
+            diffSec < 3600L -> "${diffSec / 60}m"
+            else -> "${diffSec / 3600}h"
+        }
+    }
+
+    private fun loadIcon(pkg: String): Drawable? {
+        if (iconCache.containsKey(pkg)) return iconCache[pkg]
+        val d = runCatching {
+            context.packageManager.getApplicationIcon(
+                context.packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+            )
+        }.getOrElse {
+            runCatching {
+                @Suppress("DEPRECATION")
+                context.packageManager.getApplicationIcon(pkg)
+            }.getOrNull()
+        }
+        iconCache[pkg] = d
+        return d
+    }
+
+    private fun addHit(rect: RectF, action: () -> Unit) {
+        hitTargets.add(HitTarget(RectF(rect), action))
+    }
+}
