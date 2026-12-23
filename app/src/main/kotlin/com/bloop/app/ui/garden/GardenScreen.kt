@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bloop.app.ui.analytics.AnalyticsContent
 import com.bloop.app.ui.components.AnimatedWaterCup
 import com.bloop.app.ui.components.BloopCategoryBar
 import com.bloop.app.ui.components.BloopPillChip
@@ -47,11 +48,12 @@ fun GardenScreen(
     hub: BloopSystemHub,
     settings: BloopSettings,
     snapshot: BloopDashboardSnapshot,
+    initialCategory: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val pal = BloopTheme.palette
     val spritePainter = remember { PixelSpritePainter() }
-    var category by remember { mutableIntStateOf(0) } // 0=Blooms, 1=Water, 2=Mood, 3=Notes
+    var category by remember(initialCategory) { mutableIntStateOf(initialCategory) } // 0=Stats, 1=Blooms, 2=Water, 3=Mood, 4=Notes
     var noteText by remember { mutableStateOf("") }
 
     Column(
@@ -61,12 +63,12 @@ fun GardenScreen(
             .padding(horizontal = 18.dp)
             .padding(top = 12.dp, bottom = 108.dp)
     ) {
-        Text("Focus Garden", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = pal.inkPrimary)
-        Text("Blooms, hydration trends, mood log, and captured quick notes.", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
+        Text("Stats & Garden", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = pal.inkPrimary)
+        Text("Smooth trend graphs, blooms, hydration, mood log, and notes.", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
         Spacer(Modifier.height(14.dp))
 
         BloopCategoryBar(
-            labels = listOf("Blooms", "Water", "Mood", "Notes"),
+            labels = listOf("Stats", "Blooms", "Water", "Mood", "Notes"),
             selectedIndex = category,
             onSelect = { category = it }
         )
@@ -83,7 +85,8 @@ fun GardenScreen(
         ) { cat ->
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (cat) {
-                    0 -> {
+                    0 -> AnalyticsContent(hub = hub, settings = settings, snapshot = snapshot)
+                    1 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 RollingMetricText("${snapshot.flowers.size} blooms", pal.inkPrimary, fontSizeSp = 22)
@@ -164,7 +167,7 @@ fun GardenScreen(
                         }
                     }
 
-                    1 -> {
+                    2 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 AnimatedWaterCup(snapshot.todayWaterGlasses, settings.water.dailyGoalGlasses)
@@ -206,7 +209,7 @@ fun GardenScreen(
                         }
                     }
 
-                    2 -> {
+                    3 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
                             Text("How are you feeling?", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = pal.inkPrimary)
                             Spacer(Modifier.height(10.dp))

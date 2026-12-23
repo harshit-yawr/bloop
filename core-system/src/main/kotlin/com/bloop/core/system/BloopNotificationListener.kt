@@ -49,12 +49,19 @@ class BloopNotificationListener : NotificationListenerService() {
 
         val parsed = NotificationParser.parse(applicationContext, sbn, settings) ?: return
         if (parsed is NotificationParser.ParsedNotification.Blocked) {
+            hub.repository.recordNotificationStat("blocked")
             if (settings.cancelBlockedSystemNotifications && sbn.isClearable) {
                 runCatching { cancelNotification(sbn.key) }
             }
             return
         }
         dispatchParsed(hub.eventBus, parsed)
+        recordFreshStat(hub, parsed)
+
+        // Play Bloop's soft 2-note pixel notification chime for fresh arrivals (never calls/alarms/progress!)
+        if (shouldPlayNotifChime(parsed)) {
+            hub.soundAndHaptics.playNotifChime()
+        }
 
         if (settings.interceptSystemNotifications && sbn.isClearable && shouldIntercept(parsed)) {
             interceptedPackages.add(sbn.packageName)
@@ -71,6 +78,32 @@ class BloopNotificationListener : NotificationListenerService() {
             suppressedKeys.remove(key)
         }
         BloopSystemRegistry.eventBus?.removeByKey(key)
+    }
+
+    private fun shouldPlayNotifChime(parsed: NotificationParser.ParsedNotification): Boolean = when (parsed) {
+        is NotificationParser.ParsedNotification.Chat,
+        is NotificationParser.ParsedNotification.Email,
+        is NotificationParser.ParsedNotification.General,
+        is NotificationParser.ParsedNotification.OtpAndExtra -> true
+        is NotificationParser.ParsedNotification.Call,
+        is NotificationParser.ParsedNotification.Alarm,
+        is NotificationParser.ParsedNotification.Nav,
+        is NotificationParser.ParsedNotification.Progress,
+        is NotificationParser.ParsedNotification.Blocked -> false
+    }
+
+    private fun recordFreshStat(hub: BloopSystemHub, parsed: NotificationParser.ParsedNotification) {
+        when (parsed) {
+            is NotificationParser.ParsedNotification.Chat -> hub.repository.recordNotificationStat("chats")
+            is NotificationParser.ParsedNotification.Email -> hub.repository.recordNotificationStat("emails")
+            is NotificationParser.ParsedNotification.General -> hub.repository.recordNotificationStat("alerts")
+            is NotificationParser.ParsedNotification.OtpAndExtra -> {
+                hub.repository.recordNotificationStat("otps")
+                parsed.extra?.let { recordFreshStat(hub, it) }
+            }
+            is NotificationParser.ParsedNotification.Blocked -> hub.repository.recordNotificationStat("blocked")
+            else -> Unit
+        }
     }
 
     private fun shouldIntercept(parsed: NotificationParser.ParsedNotification): Boolean = when (parsed) {
@@ -160,6 +193,21 @@ class BloopNotificationListener : NotificationListenerService() {
         fun clearAfterAction(key: String) {
             suppressedKeys.remove(key)
             BloopSystemRegistry.eventBus?.removeByKey(key)
+        }
+
+        fun clearSeenForPackage(packageName: String) {
+            runCatching {
+                val active = instance?.activeNotifications ?: return@runCatching
+                active.forEach { sbn ->
+                    if (sbn.packageName == packageName && sbn.isClearable &&
+                        sbn.notification?.category != Notification.CATEGORY_CALL &&
+                        sbn.notification?.category != Notification.CATEGORY_ALARM
+                    ) {
+                        suppressedKeys.remove(sbn.key)
+                    }
+                }
+            }
+            BloopSystemRegistry.eventBus?.clearSeenForPackage(packageName)
         }
 
         fun sendAction(context: Context, action: NotificationActionRef?): Boolean {

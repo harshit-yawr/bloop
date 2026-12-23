@@ -26,10 +26,16 @@ class BloopAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Track only foreground package name for the user's privacy blocklist (never window content!)
+        // Track only foreground package name for the user's privacy blocklist & clearing seen notifications (never window content!)
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString() ?: return
             BloopSystemRegistry.eventBus?.updateDevice { it.copy(foregroundPackage = pkg) }
+            // When you open WhatsApp / Gmail / Instagram / Discord directly, clear its seen notifications from Bloop!
+            if (pkg != packageName && pkg != "android" && pkg != "com.android.systemui" &&
+                !pkg.contains("launcher", ignoreCase = true) && !pkg.contains("inputmethod", ignoreCase = true)
+            ) {
+                com.bloop.core.system.BloopNotificationListener.clearSeenForPackage(pkg)
+            }
         }
     }
 

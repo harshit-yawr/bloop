@@ -55,6 +55,7 @@ fun HomeScreen(
     permissions: PermissionSnapshot,
     onOpenPermissions: () -> Unit,
     onNavigateToDay: () -> Unit = {},
+    onNavigateToAnalytics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -264,6 +265,33 @@ fun HomeScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+        // Quick Analytics Pulse Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredReveal(7)
+                .bounceClick(0.96f) { onNavigateToAnalytics() }
+                .clip(RoundedCornerShape(20.dp))
+                .background(pal.surface)
+                .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Today's Analytics", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = pal.inkPrimary)
+                val ns = snapshot.todayNotifStats
+                Text(
+                    "${ns.chats} chats · ${ns.emails} mail · ${ns.otps} OTP · ${ns.blocked} blocked",
+                    fontFamily = MontserratFontFamily,
+                    fontSize = 11.sp,
+                    color = pal.inkMuted
+                )
+            }
+            Text("Graphs ›", fontFamily = MontserratFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = pal.accentViolet)
+        }
+
+        Spacer(Modifier.height(10.dp))
         val pulseText = when (val h = state.headline) {
             is IslandHeadline.Call -> "Active call: ${h.event.caller}"
             is IslandHeadline.Otp -> "OTP ready for 1-tap copy"

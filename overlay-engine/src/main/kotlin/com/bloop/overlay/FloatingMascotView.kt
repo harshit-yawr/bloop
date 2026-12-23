@@ -200,11 +200,11 @@ class FloatingMascotView(
         spritePainter.drawMascotFrame(canvas, hub.spriteCache, mState, spriteFrame, coat, hat, spriteRect)
         canvas.restoreToCount(save)
 
-        // Draw tiny floating live status pill above Bloop (timer / water / music!)
+        // Draw tiny floating live status pill above Bloop (timer / music / water!)
         val statusText = when {
             state.timer.isRunning -> state.timer.formatted()
-            state.waterDue -> "Sip?"
             state.media?.isPlaying == true -> "♪"
+            state.waterDue -> "Sip?"
             else -> null
         }
         if (statusText != null && !isDragging && !nearCutout && !hasExternalNotifBubble) {
@@ -217,8 +217,8 @@ class FloatingMascotView(
             labelPaint.textSize = 8.5f * density
             labelPaint.color = when {
                 state.timer.isRunning -> BloopColors.FOCUS_MINT_BRIGHT
-                state.waterDue -> BloopColors.HYDRATE_SKY_NIGHT
-                else -> BloopColors.NIGHT_ACCENT_VIOLET
+                state.media?.isPlaying == true -> BloopColors.NIGHT_ACCENT_VIOLET
+                else -> BloopColors.HYDRATE_SKY_NIGHT
             }
             val bl = py + ph * 0.5f - (labelPaint.ascent() + labelPaint.descent()) * 0.5f
             canvas.drawText(statusText, width * 0.5f, bl, labelPaint)

@@ -325,6 +325,7 @@ class MascotNotifBubbleView(
             actionRow.addView(makeChip("Open", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
                 expanded = false
                 BloopNotificationListener.sendPendingIntent(context, pi)
+                BloopNotificationListener.clearAfterAction(item.key)
                 onDismissBubble(item.key)
             })
             addView(actionRow)
@@ -359,6 +360,7 @@ class MascotNotifBubbleView(
                     })
                 } ?: actionRow.addView(makeChip("Open", 0x26FFFFFF, Color.WHITE) {
                     BloopNotificationListener.sendPendingIntent(context, c.contentIntent)
+                    BloopNotificationListener.clearAfterAction(c.key)
                     onDismissBubble(c.key)
                 })
             }
@@ -387,6 +389,7 @@ class MascotNotifBubbleView(
                 }
                 actionRow.addView(makeChip("Open", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
                     BloopNotificationListener.sendPendingIntent(context, m.contentIntent)
+                    BloopNotificationListener.clearAfterAction(m.key)
                     onDismissBubble(m.key)
                 })
             }
@@ -431,6 +434,7 @@ class MascotNotifBubbleView(
                 actionRow.addView(makeChip("Open", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
                     expanded = false
                     BloopNotificationListener.sendPendingIntent(context, item.event.contentIntent)
+                    BloopNotificationListener.clearAfterAction(item.key)
                     onDismissBubble(item.key)
                 })
             }

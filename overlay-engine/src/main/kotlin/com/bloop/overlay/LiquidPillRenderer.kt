@@ -53,7 +53,8 @@ class LiquidPillRenderer {
         expandedFraction: Float,
         accentColor: Int,
         timeSeconds: Float,
-        density: Float
+        density: Float,
+        allowAurora: Boolean = true
     ) {
         val h = bounds.height()
         if (kotlin.math.abs(h - cachedHeight) > 2f) {
@@ -76,8 +77,8 @@ class LiquidPillRenderer {
         bgPaint.color = BloopColors.blend(BloopColors.ISLAND_CORE, 0xFF0E1119.toInt(), expandedFraction)
         canvas.drawRoundRect(bounds, cornerRadius, cornerRadius, bgPaint)
 
-        // Fluid AGSL aurora tint wash (API 33+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader is RuntimeShader && expandedFraction > 0.04f) {
+        // Fluid AGSL aurora tint wash (API 33+, skipped during Battery Saver)
+        if (allowAurora && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader is RuntimeShader && expandedFraction > 0.04f) {
             val r = ((accentColor ushr 16) and 0xFF) / 255f
             val g = ((accentColor ushr 8) and 0xFF) / 255f
             val b = (accentColor and 0xFF) / 255f

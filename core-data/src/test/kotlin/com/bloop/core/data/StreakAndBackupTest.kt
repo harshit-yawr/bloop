@@ -52,5 +52,7 @@ class StreakAndBackupTest {
         assertEquals(false, decoded.cancelBlockedSystemNotifications)
         assertEquals(true, "com.discord" in decoded.lockedContentPackages)
         assertEquals(emptyList<String>(), decoded.blockedKeywords)
+        assertEquals(true, decoded.notificationSoundsEnabled)
+        assertEquals(7, DailyNotifStats("2026-12-23", chats = 4, emails = 2, otps = 1, alerts = 0, blocked = 3).totalReceived)
     }
 }

@@ -54,7 +54,7 @@ class IslandEventBusTest {
         val delay = bus.nextTransitionDelayMs(now)
         assertTrue("Expected positive transition delay", delay != null && delay in 80L..12_500L)
 
-        // After 12s peek expires, old chat stays in Comms list while headline returns to Charging!
+        // After 6s peek expires, old chat stays in Comms list while headline returns to Charging!
         bus.upsertChat(
             ChatThreadEvent("c:old", "com.whatsapp", "WhatsApp", "Old", false, "Stale", emptyList(), now - 15_000L, null, null, null)
         )

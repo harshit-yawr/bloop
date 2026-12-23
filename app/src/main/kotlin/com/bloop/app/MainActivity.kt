@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
             val permissions = remember(permTick) { PermissionHelper.snapshot(ctx) }
             var showPermissions by remember { mutableStateOf(!settings.onboardingComplete) }
             var activeTab by remember { mutableStateOf(AppTab.HOME) }
+            var gardenInitialCat by remember { mutableIntStateOf(0) }
 
             BloopAppTheme(themeMode = settings.themeMode) {
                 val pal = BloopTheme.palette
@@ -191,7 +192,11 @@ class MainActivity : ComponentActivity() {
                                     snapshot = snapshot,
                                     permissions = permissions,
                                     onOpenPermissions = { showPermissions = true },
-                                    onNavigateToDay = { activeTab = AppTab.DAY }
+                                    onNavigateToDay = { activeTab = AppTab.DAY },
+                                    onNavigateToAnalytics = {
+                                        gardenInitialCat = 0
+                                        activeTab = AppTab.GARDEN
+                                    }
                                 )
                                 AppTab.DECK -> DeckScreen(hub = hub, settings = settings)
                                 AppTab.DAY -> DayScreen(
@@ -201,7 +206,12 @@ class MainActivity : ComponentActivity() {
                                     hasCalendarPerm = permissions.calendarRead,
                                     onRequestCalendar = { calendarLauncher.launch(Manifest.permission.READ_CALENDAR) }
                                 )
-                                AppTab.GARDEN -> GardenScreen(hub = hub, settings = settings, snapshot = snapshot)
+                                AppTab.GARDEN -> GardenScreen(
+                                    hub = hub,
+                                    settings = settings,
+                                    snapshot = snapshot,
+                                    initialCategory = gardenInitialCat
+                                )
                                 AppTab.STUDIO -> StudioScreen(
                                     hub = hub,
                                     settings = settings,

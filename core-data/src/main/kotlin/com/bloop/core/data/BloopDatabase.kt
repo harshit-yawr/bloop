@@ -80,10 +80,86 @@ class BloopDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             )
             """.trimIndent()
         )
+        createNotifStatsTable(db)
+    }
+
+    private fun createNotifStatsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS daily_notif_stats (
+                day_key TEXT PRIMARY KEY,
+                chats INTEGER NOT NULL DEFAULT 0,
+                emails INTEGER NOT NULL DEFAULT 0,
+                otps INTEGER NOT NULL DEFAULT 0,
+                alerts INTEGER NOT NULL DEFAULT 0,
+                blocked INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Additive future migrations live here without losing user data.
+        if (oldVersion < 2) {
+            createNotifStatsTable(db)
+        }
+    }
+
+    fun incrementNotifStat(dayKey: String, column: String) {
+        val safeCol = when (column) {
+            "chats", "emails", "otps", "alerts", "blocked" -> column
+            else -> return
+        }
+        val db = writableDatabase
+        db.execSQL("INSERT OR IGNORE INTO daily_notif_stats(day_key) VALUES (?)", arrayOf(dayKey))
+        db.execSQL("UPDATE daily_notif_stats SET $safeCol = $safeCol + 1 WHERE day_key = ?", arrayOf(dayKey))
+    }
+
+    fun getNotifStatsByDay(daysBack: List<String>): Map<String, DailyNotifStats> {
+        if (daysBack.isEmpty()) return emptyMap()
+        val placeholders = daysBack.joinToString(",") { "?" }
+        val result = linkedMapOf<String, DailyNotifStats>()
+        daysBack.forEach { result[it] = DailyNotifStats(it) }
+        readableDatabase.rawQuery(
+            "SELECT day_key, chats, emails, otps, alerts, blocked FROM daily_notif_stats WHERE day_key IN ($placeholders)",
+            daysBack.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                val dk = c.getString(0)
+                result[dk] = DailyNotifStats(dk, c.getInt(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getInt(5))
+            }
+        }
+        return result
+    }
+
+    fun getFocusMinutesByDay(daysBack: List<String>): Map<String, Int> {
+        if (daysBack.isEmpty()) return emptyMap()
+        val placeholders = daysBack.joinToString(",") { "?" }
+        val result = linkedMapOf<String, Int>()
+        daysBack.forEach { result[it] = 0 }
+        readableDatabase.rawQuery(
+            "SELECT day_key, COALESCE(SUM(duration_min), 0) FROM focus_sessions WHERE completed = 1 AND day_key IN ($placeholders) GROUP BY day_key",
+            daysBack.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                result[c.getString(0)] = c.getInt(1)
+            }
+        }
+        return result
+    }
+
+    fun getMoodCountsSince(daysBack: List<String>): Map<String, Int> {
+        if (daysBack.isEmpty()) return emptyMap()
+        val placeholders = daysBack.joinToString(",") { "?" }
+        val result = linkedMapOf<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT mood_id, COUNT(*) FROM mood_logs WHERE day_key IN ($placeholders) GROUP BY mood_id ORDER BY COUNT(*) DESC",
+            daysBack.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                result[c.getString(0)] = c.getInt(1)
+            }
+        }
+        return result
     }
 
     fun insertFocusSession(r: FocusSessionRecord): Long = writableDatabase.insert(
@@ -315,6 +391,6 @@ class BloopDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     companion object {
         private const val DB_NAME = "bloop_local.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

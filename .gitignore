@@ -15,3 +15,5 @@ captures/
 *.apk
 *.aab
 *.log
+__pycache__/
+*.pyc

@@ -142,6 +142,7 @@ data class BloopSettings(
     val redactSensitiveOnLockScreen: Boolean = true,
     val reducedMotion: Boolean = false,
     val soundsEnabled: Boolean = false,
+    val notificationSoundsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = false,
     val sensoryV2Migrated: Boolean = true,
     val oledV3Migrated: Boolean = true,
@@ -234,6 +235,18 @@ data class QuickNoteRecord(
     val createdAtMs: Long,
     val done: Boolean = false
 )
+
+@Serializable
+data class DailyNotifStats(
+    val dayKey: String,
+    val chats: Int = 0,
+    val emails: Int = 0,
+    val otps: Int = 0,
+    val alerts: Int = 0,
+    val blocked: Int = 0
+) {
+    val totalReceived: Int get() = chats + emails + otps + alerts
+}
 
 @Serializable
 data class BloopBackupBundle(

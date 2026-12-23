@@ -308,6 +308,20 @@ fun DeckScreen(
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
+                                    Text("Notification chime", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary)
+                                    Text("Soft 2-note pixel chime on new alerts (auto-muted in Silent / Vibrate / DND).", fontFamily = MontserratFontFamily, fontSize = 10.sp, color = pal.inkMuted, lineHeight = 13.sp)
+                                }
+                                BloopPillChip("Test", false) {
+                                    hub.soundAndHaptics.previewNotifChime()
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Switch(
+                                    checked = settings.notificationSoundsEnabled,
+                                    onCheckedChange = { v -> hub.repository.store.update { it.copy(notificationSoundsEnabled = v) } }
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
                                     Text("Intercept notifications into Bloop", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary)
                                     Text("Auto-clears WhatsApp/chat/mail system banners into Bloop Deck & summoned pet (keeps calls & alarms untouched).", fontFamily = MontserratFontFamily, fontSize = 10.sp, color = pal.inkMuted, lineHeight = 13.sp)
                                 }

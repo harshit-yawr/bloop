@@ -360,6 +360,14 @@ fun StudioScreen(
                             ToggleRow("Reduced motion (calm transitions)", settings.reducedMotion) { v ->
                                 hub.repository.store.update { it.copy(reducedMotion = v) }
                             }
+                            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Notification chime (pixel pop)", modifier = Modifier.weight(1f), fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary)
+                                BloopPillChip("Test", false) { hub.soundAndHaptics.previewNotifChime() }
+                                Spacer(Modifier.width(6.dp))
+                                Switch(checked = settings.notificationSoundsEnabled, onCheckedChange = { v ->
+                                    hub.repository.store.update { it.copy(notificationSoundsEnabled = v) }
+                                })
+                            }
                             ToggleRow("Cozy sound effects (optional)", settings.soundsEnabled) { v ->
                                 hub.repository.store.update { it.copy(soundsEnabled = v) }
                             }

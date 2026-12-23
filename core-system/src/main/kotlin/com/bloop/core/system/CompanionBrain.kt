@@ -54,14 +54,14 @@ object CompanionBrain {
             return MascotState.WORK_LAPTOP
         }
 
-        // Persistent water nudge
-        if (state.waterDue && settings.water.persistentPrompt) {
-            return MascotState.WATER_NUDGE
-        }
-
-        // Music bopping (Playful dances!)
+        // Music bopping (Playful dances!) — live music beats passive water nudge!
         if (state.media?.isPlaying == true) {
             return if (settings.personality == PersonalityMode.PLAYFUL) MascotState.DANCE_PARTY else MascotState.MUSIC_BOP
+        }
+
+        // Persistent water nudge (only when calm/no active music!)
+        if (state.waterDue && settings.water.persistentPrompt) {
+            return MascotState.WATER_NUDGE
         }
 
         // Recent comms waves

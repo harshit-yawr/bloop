@@ -86,6 +86,22 @@ class IslandEventBus {
         if (activeProgress?.key == key) activeProgress = null
     }
 
+    /** Clears seen chats, emails, and general alerts when the user opens that app directly! */
+    fun clearSeenForPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        val hasAny = synchronized(lock) {
+            chatsMap.values.any { it.packageName == packageName } ||
+                emailsMap.values.any { it.packageName == packageName } ||
+                alertsMap.values.any { it.packageName == packageName }
+        }
+        if (!hasAny) return
+        mutate {
+            chatsMap.entries.removeIf { it.value.packageName == packageName }
+            emailsMap.entries.removeIf { it.value.packageName == packageName }
+            alertsMap.entries.removeIf { it.value.packageName == packageName }
+        }
+    }
+
     fun setMedia(active: MediaSnapshot?, all: List<MediaSnapshot>) = mutate {
         media = active
         mediaSessions = all
@@ -255,8 +271,8 @@ class IslandEventBus {
         private const val MAX_ALERTS = 15
         private const val PEEK_DURATION_MS = 6_000L
         private const val CHARGE_BURST_MS = 3_500L
-        private const val CHAT_PEEK_MS = 12_000L
-        private const val EMAIL_PEEK_MS = 10_000L
+        private const val CHAT_PEEK_MS = 6_000L
+        private const val EMAIL_PEEK_MS = 6_000L
         private const val ALERT_PEEK_MS = 6_000L
     }
 }

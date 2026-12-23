@@ -8,6 +8,21 @@ import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
+data class AnalyticsSnapshot(
+    val days: Int = 7,
+    val focusByDay: Map<String, Int> = emptyMap(),
+    val waterByDay: Map<String, Int> = emptyMap(),
+    val notifByDay: Map<String, DailyNotifStats> = emptyMap(),
+    val moodCounts: Map<String, Int> = emptyMap(),
+    val totalFocusMinutes: Int = 0,
+    val totalWaterGlasses: Int = 0,
+    val totalNotifications: Int = 0,
+    val totalBlocked: Int = 0,
+    val avgFocusPerDay: Int = 0,
+    val avgWaterPerDay: Float = 0f,
+    val bestDayKey: String = ""
+)
+
 data class BloopDashboardSnapshot(
     val todayDayKey: String = todayKey(),
     val todayWaterGlasses: Int = 0,
@@ -16,7 +31,8 @@ data class BloopDashboardSnapshot(
     val flowers: List<GardenFlowerRecord> = emptyList(),
     val quickNotes: List<QuickNoteRecord> = emptyList(),
     val recentMoods: List<MoodRecord> = emptyList(),
-    val weeklyWater: Map<String, Int> = emptyMap()
+    val weeklyWater: Map<String, Int> = emptyMap(),
+    val todayNotifStats: DailyNotifStats = DailyNotifStats(todayKey())
 )
 
 fun todayKey(date: LocalDate = LocalDate.now()): String =
@@ -69,7 +85,46 @@ class BloopRepository(
             flowers = db.getRecentFlowers(),
             quickNotes = db.getQuickNotes(),
             recentMoods = db.getRecentMoods(30),
-            weeklyWater = db.getHydrationByDay(weekKeys)
+            weeklyWater = db.getHydrationByDay(weekKeys),
+            todayNotifStats = db.getNotifStatsByDay(listOf(key))[key] ?: DailyNotifStats(key)
+        )
+    }
+
+    fun recordNotificationStat(column: String) {
+        runCatching {
+            db.incrementNotifStat(todayKey(), column)
+            val key = todayKey()
+            val updated = db.getNotifStatsByDay(listOf(key))[key] ?: DailyNotifStats(key)
+            _snapshot.value = _snapshot.value.copy(todayNotifStats = updated)
+        }
+    }
+
+    fun buildAnalytics(days: Int = 7): AnalyticsSnapshot {
+        val safeDays = days.coerceIn(7, 30)
+        val today = LocalDate.now()
+        val keys = (safeDays - 1 downTo 0).map { todayKey(today.minusDays(it.toLong())) }
+        val focusMap = db.getFocusMinutesByDay(keys)
+        val waterMap = db.getHydrationByDay(keys)
+        val notifMap = db.getNotifStatsByDay(keys)
+        val moodCounts = db.getMoodCountsSince(keys)
+        val totalFocus = focusMap.values.sum()
+        val totalWater = waterMap.values.sum()
+        val totalNotif = notifMap.values.sumOf { it.totalReceived }
+        val totalBlocked = notifMap.values.sumOf { it.blocked }
+        val bestDay = focusMap.maxByOrNull { it.value }?.takeIf { it.value > 0 }?.key.orEmpty()
+        return AnalyticsSnapshot(
+            days = safeDays,
+            focusByDay = focusMap,
+            waterByDay = waterMap,
+            notifByDay = notifMap,
+            moodCounts = moodCounts,
+            totalFocusMinutes = totalFocus,
+            totalWaterGlasses = totalWater,
+            totalNotifications = totalNotif,
+            totalBlocked = totalBlocked,
+            avgFocusPerDay = totalFocus / safeDays,
+            avgWaterPerDay = totalWater.toFloat() / safeDays,
+            bestDayKey = bestDay
         )
     }
 
