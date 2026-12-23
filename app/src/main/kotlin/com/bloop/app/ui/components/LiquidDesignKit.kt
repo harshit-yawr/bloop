@@ -318,6 +318,7 @@ fun CutoutPreviewStrip(
     cutout: CutoutConfig,
     coat: CoatPalette,
     hat: HatAccessory,
+    focusTimer: com.bloop.core.system.FocusTimerSnapshot? = null,
     modifier: Modifier = Modifier
 ) {
     val pal = BloopTheme.palette
@@ -365,16 +366,34 @@ fun CutoutPreviewStrip(
                 pillX - pillW * 0.5f + 8f * dp + spriteSz,
                 pillTop + (pillH + spriteSz) * 0.5f
             )
+            val activeFocus = focusTimer?.takeIf { it.isRunning }
             drawIntoCanvas { c ->
-                spritePainter.drawMascotFrame(c.nativeCanvas, cache, MascotState.IDLE_BREATHE, 0, coat, hat, dst)
+                spritePainter.drawMascotFrame(
+                    c.nativeCanvas, cache,
+                    if (activeFocus != null) MascotState.WORK_LAPTOP else MascotState.IDLE_BREATHE,
+                    0, coat, hat, dst
+                )
             }
 
-            // Live status mint dot on RIGHT wing
-            drawCircle(
-                color = Color(BloopColors.FOCUS_MINT_BRIGHT),
-                radius = 4f * dp,
-                center = Offset(pillX + pillW * 0.5f - 14f * dp, pillTop + pillH * 0.5f)
-            )
+            // Live status mint dot OR live Focus Timer/Stopwatch readout on RIGHT wing!
+            if (activeFocus != null) {
+                drawIntoCanvas { c ->
+                    val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = BloopColors.FOCUS_MINT_BRIGHT
+                        textSize = 10.2f * dp
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                        isFakeBoldText = true
+                    }
+                    val txt = (if (activeFocus.isStopwatch) "↑ " else "") + activeFocus.compactFormatted()
+                    c.nativeCanvas.drawText(txt, pillX + pillW * 0.5f - 10f * dp, pillTop + pillH * 0.5f + 3.5f * dp, p)
+                }
+            } else {
+                drawCircle(
+                    color = Color(BloopColors.FOCUS_MINT_BRIGHT),
+                    radius = 4f * dp,
+                    center = Offset(pillX + pillW * 0.5f - 14f * dp, pillTop + pillH * 0.5f)
+                )
+            }
 
             // Draw simulated physical punch-hole camera lens (always fixed at center-top!)
             val camY = 20f * dp

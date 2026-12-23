@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalTime
 
 /**
- * Exact deadline-based Focus Timer (survives restarts via BloopStore),
+ * Exact deadline-based Focus Timer (Countdown + Open-ended Stopwatch, survives restarts via BloopStore),
  * Doze-resilient Water Reminder scheduler (AlarmManager.setAndAllowWhileIdle),
  * and 1-minute Guided Breathing runner.
  */
@@ -36,11 +36,28 @@ class FocusTimerEngine(
         val f = repository.store.current.focus
         val now = System.currentTimeMillis()
         when {
+            f.isStopwatch && f.isPaused && f.stopwatchAccumulatedSeconds > 0 -> {
+                eventBus.setTimer(
+                    FocusTimerSnapshot(
+                        isRunning = true,
+                        isPaused = true,
+                        isStopwatch = true,
+                        label = f.activeLabel.ifBlank { "Stopwatch" },
+                        elapsedSeconds = f.stopwatchAccumulatedSeconds,
+                        startedAtMs = lastStartedAtMs
+                    )
+                )
+            }
+            f.isStopwatch && f.stopwatchStartEpochMs > 0L -> {
+                lastStartedAtMs = f.stopwatchStartEpochMs
+                startLoop()
+            }
             f.isPaused && f.pausedRemainingSeconds > 0 -> {
                 eventBus.setTimer(
                     FocusTimerSnapshot(
                         isRunning = true,
                         isPaused = true,
+                        isStopwatch = false,
                         label = f.activeLabel,
                         remainingSeconds = f.pausedRemainingSeconds,
                         totalSeconds = f.activeTotalSeconds.coerceAtLeast(f.pausedRemainingSeconds)
@@ -48,7 +65,7 @@ class FocusTimerEngine(
                 )
             }
             f.activeEndEpochMs > now && f.activeTotalSeconds > 0 -> startLoop()
-            f.activeEndEpochMs > 0L -> finishTimer(f.activeTotalSeconds / 60, f.activeLabel)
+            f.activeEndEpochMs > 0L -> finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel)
         }
         evaluateWaterDue()
     }
@@ -61,9 +78,33 @@ class FocusTimerEngine(
         repository.store.update { s ->
             s.copy(
                 focus = s.focus.copy(
+                    isStopwatch = false,
                     activeEndEpochMs = now + totalSec * 1000L,
                     activeTotalSeconds = totalSec,
+                    stopwatchStartEpochMs = 0L,
+                    stopwatchAccumulatedSeconds = 0,
                     activeLabel = label.ifBlank { "Focus" },
+                    pausedRemainingSeconds = 0,
+                    isPaused = false
+                )
+            )
+        }
+        soundAndHaptics.playSnap()
+        startLoop()
+    }
+
+    fun startStopwatch(label: String = "Stopwatch") {
+        val now = System.currentTimeMillis()
+        lastStartedAtMs = now
+        repository.store.update { s ->
+            s.copy(
+                focus = s.focus.copy(
+                    isStopwatch = true,
+                    activeEndEpochMs = 0L,
+                    activeTotalSeconds = 0,
+                    stopwatchStartEpochMs = now,
+                    stopwatchAccumulatedSeconds = 0,
+                    activeLabel = label.ifBlank { "Stopwatch" },
                     pausedRemainingSeconds = 0,
                     isPaused = false
                 )
@@ -76,6 +117,39 @@ class FocusTimerEngine(
     fun pauseOrResume() {
         val f = repository.store.current.focus
         val now = System.currentTimeMillis()
+        if (f.isStopwatch) {
+            if (!f.isPaused && f.stopwatchStartEpochMs > 0L) {
+                val elapsed = f.stopwatchAccumulatedSeconds + ((now - f.stopwatchStartEpochMs) / 1000L).toInt().coerceAtLeast(0)
+                repository.store.update { s ->
+                    s.copy(
+                        focus = s.focus.copy(
+                            isPaused = true,
+                            stopwatchStartEpochMs = 0L,
+                            stopwatchAccumulatedSeconds = elapsed
+                        )
+                    )
+                }
+                tickJob?.cancel()
+                eventBus.setTimer(
+                    FocusTimerSnapshot(
+                        isRunning = true,
+                        isPaused = true,
+                        isStopwatch = true,
+                        label = f.activeLabel.ifBlank { "Stopwatch" },
+                        elapsedSeconds = elapsed,
+                        startedAtMs = lastStartedAtMs
+                    )
+                )
+            } else if (f.isPaused) {
+                repository.store.update { s ->
+                    s.copy(focus = s.focus.copy(isPaused = false, stopwatchStartEpochMs = now))
+                }
+                startLoop()
+            }
+            soundAndHaptics.playTick()
+            return
+        }
+
         if (f.activeEndEpochMs <= 0L && !f.isPaused) return
         if (!f.isPaused) {
             val rem = ((f.activeEndEpochMs - now) / 1000L).toInt().coerceAtLeast(1)
@@ -87,6 +161,7 @@ class FocusTimerEngine(
                 FocusTimerSnapshot(
                     isRunning = true,
                     isPaused = true,
+                    isStopwatch = false,
                     label = f.activeLabel,
                     remainingSeconds = rem,
                     totalSeconds = f.activeTotalSeconds.coerceAtLeast(rem),
@@ -105,6 +180,7 @@ class FocusTimerEngine(
 
     fun addMinutes(deltaMinutes: Int = 5) {
         val f = repository.store.current.focus
+        if (f.isStopwatch) return
         val deltaSec = deltaMinutes * 60
         if (f.isPaused) {
             val rem = (f.pausedRemainingSeconds + deltaSec).coerceIn(60, 4 * 3600)
@@ -112,7 +188,7 @@ class FocusTimerEngine(
                 s.copy(focus = s.focus.copy(pausedRemainingSeconds = rem, activeTotalSeconds = maxOf(s.focus.activeTotalSeconds, rem)))
             }
             eventBus.setTimer(
-                FocusTimerSnapshot(true, true, f.activeLabel, rem, maxOf(f.activeTotalSeconds, rem), lastStartedAtMs)
+                FocusTimerSnapshot(true, true, false, f.activeLabel, rem, 0, maxOf(f.activeTotalSeconds, rem), lastStartedAtMs)
             )
         } else if (f.activeEndEpochMs > 0L) {
             val nextEnd = f.activeEndEpochMs + deltaSec * 1000L
@@ -128,8 +204,11 @@ class FocusTimerEngine(
         repository.store.update { s ->
             s.copy(
                 focus = s.focus.copy(
+                    isStopwatch = false,
                     activeEndEpochMs = 0L,
                     activeTotalSeconds = 0,
+                    stopwatchStartEpochMs = 0L,
+                    stopwatchAccumulatedSeconds = 0,
                     pausedRemainingSeconds = 0,
                     isPaused = false
                 )
@@ -140,7 +219,15 @@ class FocusTimerEngine(
 
     fun completeNow() {
         val f = repository.store.current.focus
-        val min = (f.activeTotalSeconds / 60).coerceAtLeast(1)
+        val min = if (f.isStopwatch) {
+            val now = System.currentTimeMillis()
+            val live = if (!f.isPaused && f.stopwatchStartEpochMs > 0L) {
+                ((now - f.stopwatchStartEpochMs) / 1000L).toInt().coerceAtLeast(0)
+            } else 0
+            ((f.stopwatchAccumulatedSeconds + live) / 60).coerceAtLeast(1)
+        } else {
+            (f.activeTotalSeconds / 60).coerceAtLeast(1)
+        }
         finishTimer(min, f.activeLabel)
     }
 
@@ -149,24 +236,42 @@ class FocusTimerEngine(
         tickJob = scope.launch {
             while (isActive) {
                 val f = repository.store.current.focus
-                if (f.isPaused || f.activeEndEpochMs <= 0L) break
-                val remMs = f.activeEndEpochMs - System.currentTimeMillis()
-                if (remMs <= 0L) {
-                    finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel)
-                    break
-                }
-                val remSec = ((remMs + 999L) / 1000L).toInt()
-                eventBus.setTimer(
-                    FocusTimerSnapshot(
-                        isRunning = true,
-                        isPaused = false,
-                        label = f.activeLabel,
-                        remainingSeconds = remSec,
-                        totalSeconds = f.activeTotalSeconds.coerceAtLeast(remSec),
-                        startedAtMs = lastStartedAtMs
+                val now = System.currentTimeMillis()
+                if (f.isStopwatch) {
+                    if (f.isPaused || f.stopwatchStartEpochMs <= 0L) break
+                    val elapsed = f.stopwatchAccumulatedSeconds + ((now - f.stopwatchStartEpochMs) / 1000L).toInt().coerceAtLeast(0)
+                    eventBus.setTimer(
+                        FocusTimerSnapshot(
+                            isRunning = true,
+                            isPaused = false,
+                            isStopwatch = true,
+                            label = f.activeLabel.ifBlank { "Stopwatch" },
+                            elapsedSeconds = elapsed,
+                            startedAtMs = lastStartedAtMs
+                        )
                     )
-                )
-                delay(1000L)
+                    delay(1000L)
+                } else {
+                    if (f.isPaused || f.activeEndEpochMs <= 0L) break
+                    val remMs = f.activeEndEpochMs - now
+                    if (remMs <= 0L) {
+                        finishTimer((f.activeTotalSeconds / 60).coerceAtLeast(1), f.activeLabel)
+                        break
+                    }
+                    val remSec = ((remMs + 999L) / 1000L).toInt()
+                    eventBus.setTimer(
+                        FocusTimerSnapshot(
+                            isRunning = true,
+                            isPaused = false,
+                            isStopwatch = false,
+                            label = f.activeLabel,
+                            remainingSeconds = remSec,
+                            totalSeconds = f.activeTotalSeconds.coerceAtLeast(remSec),
+                            startedAtMs = lastStartedAtMs
+                        )
+                    )
+                    delay(1000L)
+                }
             }
         }
     }
@@ -177,8 +282,11 @@ class FocusTimerEngine(
         repository.store.update { s ->
             s.copy(
                 focus = s.focus.copy(
+                    isStopwatch = false,
                     activeEndEpochMs = 0L,
                     activeTotalSeconds = 0,
+                    stopwatchStartEpochMs = 0L,
+                    stopwatchAccumulatedSeconds = 0,
                     pausedRemainingSeconds = 0,
                     isPaused = false
                 )

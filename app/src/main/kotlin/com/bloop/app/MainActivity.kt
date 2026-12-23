@@ -215,6 +215,7 @@ class MainActivity : ComponentActivity() {
                                 AppTab.STUDIO -> StudioScreen(
                                     hub = hub,
                                     settings = settings,
+                                    focusTimer = state.timer,
                                     onAutoDetectCutout = { autoDetectAndApplyCutout() },
                                     onExportBackup = { exportLauncher.launch("bloop_backup.json") },
                                     onImportBackup = { importLauncher.launch(arrayOf("application/json", "text/plain")) }

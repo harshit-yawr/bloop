@@ -183,18 +183,34 @@ data class DeviceStatus(
 data class FocusTimerSnapshot(
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
+    val isStopwatch: Boolean = false,
     val label: String = "Focus",
     val remainingSeconds: Int = 0,
+    val elapsedSeconds: Int = 0,
     val totalSeconds: Int = 0,
     val startedAtMs: Long = 0L
 ) {
     val progress01: Float
-        get() = if (totalSeconds <= 0) 0f else (1f - remainingSeconds.toFloat() / totalSeconds).coerceIn(0f, 1f)
+        get() = when {
+            isStopwatch -> ((elapsedSeconds % 60) / 60f).coerceIn(0f, 1f)
+            totalSeconds <= 0 -> 0f
+            else -> (1f - remainingSeconds.toFloat() / totalSeconds).coerceIn(0f, 1f)
+        }
 
     fun formatted(): String {
-        val m = remainingSeconds.coerceAtLeast(0) / 60
-        val s = remainingSeconds.coerceAtLeast(0) % 60
-        return "%02d:%02d".format(m, s)
+        val sec = (if (isStopwatch) elapsedSeconds else remainingSeconds).coerceAtLeast(0)
+        val h = sec / 3600
+        val m = (sec % 3600) / 60
+        val s = sec % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    }
+
+    fun compactFormatted(): String {
+        val sec = (if (isStopwatch) elapsedSeconds else remainingSeconds).coerceAtLeast(0)
+        val h = sec / 3600
+        val m = (sec % 3600) / 60
+        val s = sec % 60
+        return if (h > 0) "%dh%02d".format(h, m) else "%02d:%02d".format(m, s)
     }
 }
 

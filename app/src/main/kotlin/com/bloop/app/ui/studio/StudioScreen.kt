@@ -39,9 +39,11 @@ import com.bloop.app.ui.theme.MontserratFontFamily
 import com.bloop.core.data.BloopSettings
 import com.bloop.core.data.IslandPlacementMode
 import com.bloop.core.data.PersonalityMode
+import com.bloop.core.data.PetViewMode
 import com.bloop.core.data.ThemeMode
 import com.bloop.core.data.WeatherMode
 import com.bloop.core.system.BloopSystemHub
+import com.bloop.core.system.FocusTimerSnapshot
 import com.bloop.core.system.PermissionHelper
 import com.bloop.sprites.CoatPalette
 import com.bloop.sprites.HatAccessory
@@ -53,6 +55,7 @@ import kotlinx.coroutines.delay
 fun StudioScreen(
     hub: BloopSystemHub,
     settings: BloopSettings,
+    focusTimer: FocusTimerSnapshot? = null,
     onAutoDetectCutout: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -259,7 +262,7 @@ fun StudioScreen(
                             }
                             Text("Match any punch-hole, dual-pill, left corner, or teardrop camera.", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
                             Spacer(Modifier.height(10.dp))
-                            CutoutPreviewStrip(cache = hub.spriteCache, cutout = settings.cutout, coat = coat, hat = hat)
+                            CutoutPreviewStrip(cache = hub.spriteCache, cutout = settings.cutout, coat = coat, hat = hat, focusTimer = focusTimer)
                             Spacer(Modifier.height(10.dp))
 
                             // Quick Camera Type Presets
@@ -344,6 +347,16 @@ fun StudioScreen(
                             PrecisionSlider("Summoned Bloop size", settings.summonedScaleDp.toFloat(), 44f..108f, 4f, "${settings.summonedScaleDp} dp") { v ->
                                 hub.repository.store.update { it.copy(summonedScaleDp = v.toInt()) }
                                 hub.onMascotResizeRequested?.invoke()
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("Summoned character view", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkPrimary, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(6.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PetViewMode.entries.forEach { vm ->
+                                    BloopPillChip(vm.label, settings.petViewMode == vm, Modifier.weight(1f)) {
+                                        hub.repository.store.update { it.copy(petViewMode = vm) }
+                                    }
+                                }
                             }
                             ToggleRow("Show Bloop peeking when idle", settings.cutout.alwaysShowEyesWhenIdle) { v ->
                                 hub.repository.store.update { it.copy(cutout = it.cutout.copy(alwaysShowEyesWhenIdle = v)) }

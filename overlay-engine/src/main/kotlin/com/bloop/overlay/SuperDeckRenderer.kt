@@ -347,6 +347,25 @@ class SuperDeckRenderer(
                     onRequestCollapse()
                 }
             }
+            state.timer.isRunning -> {
+                val ft = state.timer
+                val tag = if (ft.isStopwatch) "Stopwatch · ${ft.label}" else "Focus · ${ft.label}"
+                val pauseTxt = if (ft.isPaused) " · Paused" else ""
+                drawHeading(canvas, "${ft.formatted()}", tx, y + 28f * dp, tw - 122f * dp, 18f * dp, BloopColors.FOCUS_MINT_BRIGHT)
+                drawText(canvas, "$tag$pauseTxt", tx, y + 46f * dp, tw - 122f * dp, 10.5f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
+                val barY = y + 58f * dp
+                fillPaint.color = 0x22FFFFFF
+                canvas.drawRoundRect(tx, barY, r - 14f * dp, barY + 5f * dp, 3f * dp, 3f * dp, fillPaint)
+                fillPaint.color = BloopColors.FOCUS_MINT_BRIGHT
+                canvas.drawRoundRect(tx, barY, tx + (r - 14f * dp - tx) * ft.progress01.coerceIn(0.03f, 1f), barY + 5f * dp, 3f * dp, 3f * dp, fillPaint)
+
+                drawPillButton(canvas, RectF(r - 126f * dp, y + 18f * dp, r - 70f * dp, y + 44f * dp), if (ft.isPaused) "Play" else "Pause", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
+                    hub.timerEngine.pauseOrResume()
+                }
+                drawPillButton(canvas, RectF(r - 64f * dp, y + 18f * dp, r - 12f * dp, y + 44f * dp), "Done", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.30f), BloopColors.FOCUS_MINT_BRIGHT, dp) {
+                    hub.timerEngine.completeNow()
+                }
+            }
             state.activeProgress != null -> {
                 val pr = state.activeProgress!!
                 val pct = (pr.progress * 100 / pr.max.coerceAtLeast(1)).coerceIn(0, 100)
@@ -907,19 +926,27 @@ class SuperDeckRenderer(
             return
         }
 
-        // Top Card: Focus Timer
+        // Top Card: Focus Timer & Stopwatch
         val timerH = 92f * dp
         drawCardSurface(canvas, rx, t, r, t + timerH, 18f * dp, 0x16FFFFFF, dp)
         if (state.timer.isRunning) {
+            val ft = state.timer
             pixelPaint.color = BloopColors.FOCUS_MINT_BRIGHT
-            PixelDigitFont.drawCentered(canvas, state.timer.formatted(), (rx + r) * 0.5f, t + 18f * dp, 4.4f * dp, pixelPaint)
+            PixelDigitFont.drawCentered(canvas, ft.compactFormatted(), (rx + r) * 0.5f, t + 16f * dp, 4.2f * dp, pixelPaint)
+            drawText(canvas, if (ft.isStopwatch) "Stopwatch ↑" else "Countdown", rx + 10f * dp, t + 14f * dp, 84f * dp, 8.6f * dp, BloopColors.ISLAND_TEXT_MUTED, false)
             val bw = (rw - 28f * dp) / 3f
             val by = t + 54f * dp
-            drawPillButton(canvas, RectF(rx + 8f * dp, by, rx + 8f * dp + bw, by + 28f * dp), if (state.timer.isPaused) "Resume" else "Pause", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
+            drawPillButton(canvas, RectF(rx + 8f * dp, by, rx + 8f * dp + bw, by + 28f * dp), if (ft.isPaused) "Resume" else "Pause", BloopColors.DAY_ACCENT_VIOLET, 0xFFFFFFFF.toInt(), dp) {
                 hub.timerEngine.pauseOrResume()
             }
-            drawPillButton(canvas, RectF(rx + 14f * dp + bw, by, rx + 14f * dp + bw * 2, by + 28f * dp), "+5m", 0x24FFFFFF, 0xFFFFFFFF.toInt(), dp) {
-                hub.timerEngine.addMinutes(5)
+            if (ft.isStopwatch) {
+                drawPillButton(canvas, RectF(rx + 14f * dp + bw, by, rx + 14f * dp + bw * 2, by + 28f * dp), "Finish", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.30f), BloopColors.FOCUS_MINT_BRIGHT, dp) {
+                    hub.timerEngine.completeNow()
+                }
+            } else {
+                drawPillButton(canvas, RectF(rx + 14f * dp + bw, by, rx + 14f * dp + bw * 2, by + 28f * dp), "+5m", 0x24FFFFFF, 0xFFFFFFFF.toInt(), dp) {
+                    hub.timerEngine.addMinutes(5)
+                }
             }
             drawPillButton(canvas, RectF(rx + 20f * dp + bw * 2, by, r - 8f * dp, by + 28f * dp), "End", BloopColors.withAlpha(BloopColors.ALERT_CORAL, 0.4f), 0xFFFFFFFF.toInt(), dp) {
                 hub.timerEngine.cancel()
@@ -928,18 +955,22 @@ class SuperDeckRenderer(
             val head = state.upcomingBlock?.let { "${it.first.title} in ${it.second}m" }
                 ?: state.currentBlock?.title
                 ?: "Focus Session"
-            drawHeading(canvas, head, rx + 12f * dp, t + 24f * dp, rw - 24f * dp, 13.5f * dp, 0xFFFFFFFF.toInt())
+            drawHeading(canvas, head, rx + 12f * dp, t + 23f * dp, rw - 24f * dp, 13.5f * dp, 0xFFFFFFFF.toInt())
             val pw = (rw - 30f * dp) / 3f
             listOf(15, 25, 45).forEachIndexed { idx, min ->
                 val bx = rx + 9f * dp + idx * (pw + 6f * dp)
                 drawPillButton(
-                    canvas, RectF(bx, t + 36f * dp, bx + pw, t + 68f * dp), "${min}m",
+                    canvas, RectF(bx, t + 34f * dp, bx + pw, t + 62f * dp), "${min}m",
                     if (min == 25) BloopColors.FOCUS_MINT_BRIGHT else 0x22FFFFFF,
                     if (min == 25) BloopColors.ISLAND_CORE else 0xFFFFFFFF.toInt(),
                     dp
                 ) { hub.timerEngine.start(min, "Focus") }
             }
-            drawPillButton(canvas, RectF(rx + 9f * dp, t + 73f * dp, r - 9f * dp, t + 88f * dp), "Breathe 1 min", 0x00000000, BloopColors.HYDRATE_SKY_NIGHT, dp) {
+            val halfW = (rw - 24f * dp) * 0.5f
+            drawPillButton(canvas, RectF(rx + 9f * dp, t + 67f * dp, rx + 9f * dp + halfW, t + 86f * dp), "Stopwatch", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.24f), BloopColors.FOCUS_MINT_BRIGHT, dp) {
+                hub.timerEngine.startStopwatch("Stopwatch")
+            }
+            drawPillButton(canvas, RectF(rx + 15f * dp + halfW, t + 67f * dp, r - 9f * dp, t + 86f * dp), "Breathe 1m", 0x1EFFFFFF, BloopColors.HYDRATE_SKY_NIGHT, dp) {
                 hub.timerEngine.startBreathing()
             }
         }

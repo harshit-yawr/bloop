@@ -94,6 +94,7 @@ class IslandCapsuleView(
     private var lastPeekedKey: String? = null
     private var lastPeekedTs = 0L
     private val peekIconCache = HashMap<String, android.graphics.drawable.Drawable?>()
+    private var peekDragOffsetX = 0f
     private val peekCloseRect = RectF()
     private var peekPayload: PeekBannerPayload? = null
     private val peekHideRunnable = Runnable { hidePeekBanner() }
@@ -349,6 +350,7 @@ class IslandCapsuleView(
     private fun hidePeekBannerImmediate() {
         mainHandler.removeCallbacks(peekHideRunnable)
         isPeeking = false
+        peekDragOffsetX = 0f
         peekPayload = null
         peekMorphSpring.cancel()
         peekMorphHolder.value = 0f
@@ -565,7 +567,7 @@ class IslandCapsuleView(
         val top = dropBelow * clampedT
         val curW = colW + (bannerW - colW) * rawPeekT
         val curH = colH + (bannerH - colH) * rawPeekT
-        pillBounds.set(cx - curW * 0.5f, top, cx + curW * 0.5f, top + curH)
+        pillBounds.set(cx - curW * 0.5f + peekDragOffsetX, top, cx + curW * 0.5f + peekDragOffsetX, top + curH)
 
         // Ambient shadow
         paint.color = BloopColors.withAlpha(0xFF000000.toInt(), 0.36f * clampedT)
@@ -711,7 +713,12 @@ class IslandCapsuleView(
             is IslandHeadline.Focus -> {
                 drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.WORK_LAPTOP, coat, hat)
                 paint.color = BloopColors.FOCUS_MINT_BRIGHT
-                PixelDigitFont.drawCentered(canvas, h.timer.formatted(), (rightWingLeft + bounds.right - pad) * 0.5f, cy - 5f * density, 1.8f * density, paint)
+                val label = h.timer.compactFormatted()
+                if (cut.placementMode == IslandPlacementMode.WRAP_CUTOUT && rightWingMaxW < 42f * density) {
+                    drawCompactText(canvas, label, rightWingLeft, cy, rightWingMaxW, BloopColors.FOCUS_MINT_BRIGHT)
+                } else {
+                    PixelDigitFont.drawCentered(canvas, label, (rightWingLeft + bounds.right - pad) * 0.5f, cy - 5f * density, 1.8f * density, paint)
+                }
             }
             is IslandHeadline.Progress -> {
                 val frac = (h.event.progress.toFloat() / h.event.max.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -872,6 +879,11 @@ class IslandCapsuleView(
                     deckRenderer.handleHorizontalDrag(event.x, event.y, state)
                     return true
                 }
+                if (isPeeking && dragged && abs(dx) > abs(dy)) {
+                    peekDragOffsetX = dx
+                    invalidate()
+                    return true
+                }
                 if (isExpanded && dragged && abs(dx) > abs(dy)) {
                     // Live finger-following page rubber-band!
                     val pages = hub.repository.store.current.enabledPages.sortedBy { it.ordinal }
@@ -914,7 +926,10 @@ class IslandCapsuleView(
                 }
 
                 if (isPeeking) {
-                    if (dragged && dy < -26f * density) {
+                    val swipedAway = dragged && (dy < -24f * density || abs(dx) > 64f * density)
+                    peekDragOffsetX = 0f
+                    if (swipedAway) {
+                        peekPayload?.let { BloopNotificationListener.clearAfterAction(it.key) }
                         hidePeekBanner()
                     } else if (!dragged) {
                         val p = peekPayload

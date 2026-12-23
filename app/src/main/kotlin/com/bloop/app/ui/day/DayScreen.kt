@@ -192,44 +192,66 @@ fun DayScreen(
 
                     1 -> {
                         var customMinutes by remember { mutableIntStateOf(settings.focus.defaultMinutes.coerceIn(5, 120)) }
+                        var focusModeTab by remember { mutableIntStateOf(if (state.timer.isStopwatch) 1 else 0) } // 0=Timer, 1=Stopwatch
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
-                            Text("Focus Timer", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = pal.inkPrimary)
+                            Text("Focus Session", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = pal.inkPrimary)
                             Spacer(Modifier.height(8.dp))
                             if (state.timer.isRunning) {
+                                Text(
+                                    if (state.timer.isStopwatch) "Stopwatch · Counting up" else "Countdown · ${state.timer.label}",
+                                    fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted
+                                )
+                                Spacer(Modifier.height(4.dp))
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     RollingMetricText(state.timer.formatted(), pal.mint, fontSizeSp = 46)
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     BloopPillChip(if (state.timer.isPaused) "Resume" else "Pause", true, Modifier.weight(1f)) { hub.timerEngine.pauseOrResume() }
-                                    BloopPillChip("+5m", false, Modifier.weight(1f)) { hub.timerEngine.addMinutes(5) }
-                                    BloopPillChip("Done", false, Modifier.weight(1f), accentColor = pal.mint) { hub.timerEngine.completeNow() }
+                                    if (!state.timer.isStopwatch) {
+                                        BloopPillChip("+5m", false, Modifier.weight(1f)) { hub.timerEngine.addMinutes(5) }
+                                    }
+                                    BloopPillChip("Finish", false, Modifier.weight(1f), accentColor = pal.mint) { hub.timerEngine.completeNow() }
                                     BloopPillChip("End", false, Modifier.weight(1f), accentColor = pal.coral) { hub.timerEngine.cancel() }
                                 }
                             } else {
-                                Text("Every completed block grows a pixel flower inside your Garden.", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
+                                BloopCategoryBar(
+                                    labels = listOf("Countdown", "Stopwatch"),
+                                    selectedIndex = focusModeTab,
+                                    onSelect = { focusModeTab = it }
+                                )
                                 Spacer(Modifier.height(12.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    settings.focus.presets.forEach { min ->
-                                        BloopPillChip("${min} min", min == customMinutes, onClick = {
-                                            customMinutes = min
-                                            hub.repository.store.update { it.copy(focus = it.focus.copy(defaultMinutes = min)) }
-                                        })
+                                if (focusModeTab == 0) {
+                                    Text("Every completed block grows a pixel flower inside your Garden.", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
+                                    Spacer(Modifier.height(10.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        settings.focus.presets.forEach { min ->
+                                            BloopPillChip("${min} min", min == customMinutes, onClick = {
+                                                customMinutes = min
+                                                hub.repository.store.update { it.copy(focus = it.focus.copy(defaultMinutes = min)) }
+                                            })
+                                        }
                                     }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Custom length", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary, fontWeight = FontWeight.Medium)
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        BloopPillChip("−5", false) { customMinutes = (customMinutes - 5).coerceAtLeast(5) }
-                                        Text("${customMinutes}m", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.mint)
-                                        BloopPillChip("+5", false) { customMinutes = (customMinutes + 5).coerceAtMost(120) }
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Custom length", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary, fontWeight = FontWeight.Medium)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            BloopPillChip("−5", false) { customMinutes = (customMinutes - 5).coerceAtLeast(5) }
+                                            Text("${customMinutes}m", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.mint)
+                                            BloopPillChip("+5", false) { customMinutes = (customMinutes + 5).coerceAtMost(120) }
+                                        }
                                     }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                BloopHeroButton("Start ${customMinutes}m Focus Session", startColor = pal.mint, endColor = Color(0xFF28B885)) {
-                                    hub.repository.store.update { it.copy(focus = it.focus.copy(defaultMinutes = customMinutes)) }
-                                    hub.timerEngine.start(customMinutes, "Focus")
+                                    Spacer(Modifier.height(12.dp))
+                                    BloopHeroButton("Start ${customMinutes}m Focus Session", startColor = pal.mint, endColor = Color(0xFF28B885)) {
+                                        hub.repository.store.update { it.copy(focus = it.focus.copy(defaultMinutes = customMinutes)) }
+                                        hub.timerEngine.start(customMinutes, "Focus")
+                                    }
+                                } else {
+                                    Text("Open-ended deep work session. Counts up live on the Island & Bloop character — tap Finish when done to bloom a flower.", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted, lineHeight = 16.sp)
+                                    Spacer(Modifier.height(14.dp))
+                                    BloopHeroButton("Start Focus Stopwatch", startColor = pal.accentViolet, endColor = Color(0xFF28B885)) {
+                                        hub.timerEngine.startStopwatch("Stopwatch")
+                                    }
                                 }
                             }
                         }

@@ -134,10 +134,60 @@ class MascotNotifBubbleView(
 
     private var currentItem: MascotNotifItem? = null
     private var expanded = false
+    private var dragStartX = 0f
+    private var draggingHorizontal = false
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
 
     init {
         orientation = VERTICAL
         elevation = 10 * dp
+    }
+
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                dragStartX = ev.rawX
+                draggingHorizontal = false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (kotlin.math.abs(ev.rawX - dragStartX) > touchSlop * 1.4f) {
+                    draggingHorizontal = true
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dx = ev.rawX - dragStartX
+                translationX = dx
+                alpha = (1f - kotlin.math.abs(dx) / (180f * dp)).coerceIn(0.25f, 1f)
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                val dx = ev.rawX - dragStartX
+                val key = currentItem?.key
+                if (draggingHorizontal && kotlin.math.abs(dx) > 68f * dp && key != null) {
+                    val exitX = if (dx > 0) 320f * dp else -320f * dp
+                    animate().translationX(exitX).alpha(0f).setDuration(160L).withEndAction {
+                        expanded = false
+                        translationX = 0f
+                        alpha = 1f
+                        BloopNotificationListener.clearAfterAction(key)
+                        onCloseBubbleOnly(key)
+                    }.start()
+                } else {
+                    animate().translationX(0f).alpha(1f).setDuration(180L).start()
+                }
+                draggingHorizontal = false
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
     }
 
     fun isExpanded(): Boolean = expanded

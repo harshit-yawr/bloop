@@ -214,7 +214,7 @@ fun HomeScreen(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            CutoutPreviewStrip(cache = hub.spriteCache, cutout = settings.cutout, coat = coat, hat = hat)
+            CutoutPreviewStrip(cache = hub.spriteCache, cutout = settings.cutout, coat = coat, hat = hat, focusTimer = state.timer)
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IslandPlacementMode.entries.forEach { mode ->

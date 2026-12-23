@@ -48,6 +48,12 @@ class BloopNotificationListener : NotificationListenerService() {
         }
 
         val parsed = NotificationParser.parse(applicationContext, sbn, settings) ?: return
+        // Ignore stale echo updates right after user replied/read/dismissed this notification from Bloop!
+        val actedAt = actedKeys[sbn.key]
+        if (actedAt != null) {
+            if (System.currentTimeMillis() - actedAt < ACTED_COOLDOWN_MS) return
+            actedKeys.remove(sbn.key)
+        }
         if (parsed is NotificationParser.ParsedNotification.Blocked) {
             hub.repository.recordNotificationStat("blocked")
             if (settings.cancelBlockedSystemNotifications && sbn.isClearable) {
@@ -178,7 +184,9 @@ class BloopNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val SUPPRESS_TTL_MS = 30 * 60_000L
+        private const val ACTED_COOLDOWN_MS = 12_000L
         private val suppressedKeys = ConcurrentHashMap<String, Long>()
+        private val actedKeys = ConcurrentHashMap<String, Long>()
         private val interceptedPackages = ConcurrentHashMap.newKeySet<String>()
 
         @Volatile var instance: BloopNotificationListener? = null
@@ -186,12 +194,15 @@ class BloopNotificationListener : NotificationListenerService() {
 
         fun dismissNotification(key: String) {
             suppressedKeys.remove(key)
+            actedKeys[key] = System.currentTimeMillis()
             runCatching { instance?.cancelNotification(key) }
             BloopSystemRegistry.eventBus?.removeByKey(key)
         }
 
         fun clearAfterAction(key: String) {
             suppressedKeys.remove(key)
+            actedKeys[key] = System.currentTimeMillis()
+            runCatching { instance?.cancelNotification(key) }
             BloopSystemRegistry.eventBus?.removeByKey(key)
         }
 

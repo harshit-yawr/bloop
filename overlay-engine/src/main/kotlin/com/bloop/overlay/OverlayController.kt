@@ -35,6 +35,8 @@ class OverlayController(
     private var mascotParams: WindowManager.LayoutParams? = null
     private var notifBubbleView: MascotNotifBubbleView? = null
     private var notifBubbleParams: WindowManager.LayoutParams? = null
+    private var statusCardView: MascotStatusCardView? = null
+    private var statusCardParams: WindowManager.LayoutParams? = null
     private val dismissedBubbleTimestamps = HashMap<String, Long>()
     private var lastShownBubbleKey: String? = null
     private var lastShownBubbleTs: Long = 0L
@@ -63,6 +65,7 @@ class OverlayController(
                 islandView?.pauseForScreenOff()
                 dismissMiniMenu()
                 detachNotifBubble()
+                detachStatusCard()
             }
         }
         hub.onSummonToggleRequested = {
@@ -86,8 +89,10 @@ class OverlayController(
                 mascotView?.applyState(ev)
                 if (shouldHide || !isSummoned) {
                     detachNotifBubble()
+                    detachStatusCard()
                 } else {
                     syncMascotNotifBubble(ev, st.redactSensitiveOnLockScreen)
+                    syncMascotStatusCard(ev, st.petViewMode)
                 }
             }
         }
@@ -98,6 +103,7 @@ class OverlayController(
         observeJob = null
         dismissMiniMenu()
         detachNotifBubble()
+        detachStatusCard()
         detachMascot()
         detachIsland()
     }
@@ -149,6 +155,7 @@ class OverlayController(
                 mp.y = (mp.y + dy).coerceIn(0, dm.heightPixels - sizePx)
                 mascotView?.let { v -> runCatching { wm.updateViewLayout(v, mp) } }
                 repositionNotifBubble()
+                repositionStatusCard()
                 dismissMiniMenu()
             },
             onGetWindowCenter = {
@@ -162,6 +169,7 @@ class OverlayController(
                 mp.y = mp.y.coerceIn((44 * density).toInt(), (dm.heightPixels - sizePx - (24 * density).toInt()).coerceAtLeast(0))
                 mascotView?.let { v -> runCatching { wm.updateViewLayout(v, mp) } }
                 repositionNotifBubble()
+                repositionStatusCard()
             },
             onDockIntoIsland = { dockBloop() },
             onOpenMiniMenu = { showMiniMenu() }
@@ -187,15 +195,96 @@ class OverlayController(
             view.playLandingSquash()
             hub.soundAndHaptics.playBloop()
             syncMascotNotifBubble(hub.eventBus.state.value, hub.repository.store.current.redactSensitiveOnLockScreen)
+            syncMascotStatusCard(hub.eventBus.state.value, hub.repository.store.current.petViewMode)
         }
     }
 
     fun dockBloop() {
         dismissMiniMenu()
         detachNotifBubble()
+        detachStatusCard()
         detachMascot()
         isSummoned = false
         hub.setSummonedState(false)
+    }
+
+    private fun syncMascotStatusCard(ev: com.bloop.core.system.IslandState, mode: com.bloop.core.data.PetViewMode) {
+        val hasLiveStatus = ev.timer.isRunning || ev.media?.isPlaying == true || ev.waterDue
+        // Hide status card temporarily when a fresh notification bubble is popping so nothing overlaps!
+        if (!hasLiveStatus || notifBubbleView != null) {
+            detachStatusCard()
+            return
+        }
+        val existing = statusCardView
+        if (existing == null) {
+            val card = MascotStatusCardView(
+                context = context,
+                hub = hub,
+                onToggleViewMode = { next ->
+                    hub.repository.store.update { it.copy(petViewMode = next) }
+                },
+                onSizeChanged = { repositionStatusCard() }
+            )
+            card.bind(ev, mode)
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                windowType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            runCatching {
+                wm.addView(card, lp)
+                statusCardView = card
+                statusCardParams = lp
+                mascotView?.hasExternalNotifBubble = true
+                repositionStatusCard()
+            }
+        } else {
+            existing.bind(ev, mode)
+            mascotView?.hasExternalNotifBubble = true
+            repositionStatusCard()
+        }
+    }
+
+    private fun repositionStatusCard() {
+        val card = statusCardView ?: return
+        val cp = statusCardParams ?: return
+        val mp = mascotParams ?: return
+        val dm = context.resources.displayMetrics
+        val mascotSz = mp.width.coerceAtLeast((48 * density).toInt())
+        val marginH = (12 * density).toInt()
+        val gap = (6 * density).toInt()
+        val isNormal = hub.repository.store.current.petViewMode == com.bloop.core.data.PetViewMode.NORMAL
+        val maxW = (if (isNormal) (238 * density).toInt() else (176 * density).toInt())
+            .coerceAtMost(dm.widthPixels - marginH * 2)
+        val widthMode = if (isNormal) android.view.View.MeasureSpec.EXACTLY else android.view.View.MeasureSpec.AT_MOST
+        card.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(maxW, widthMode),
+            android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
+        )
+        val targetW = if (isNormal) maxW else card.measuredWidth.coerceIn((58 * density).toInt(), maxW)
+        cp.width = targetW
+        val ch = card.measuredHeight.coerceAtLeast((24 * density).toInt())
+        val desiredX = mp.x + mascotSz / 2 - targetW / 2
+        val maxX = (dm.widthPixels - targetW - marginH).coerceAtLeast(marginH)
+        cp.x = desiredX.coerceIn(marginH, maxX)
+
+        val aboveY = mp.y - ch - gap
+        val topSafe = (54 * density).toInt()
+        cp.y = if (aboveY >= topSafe) aboveY else (mp.y + mascotSz + gap).coerceAtMost(dm.heightPixels - ch - (24 * density).toInt())
+        runCatching { wm.updateViewLayout(card, cp) }
+    }
+
+    private fun detachStatusCard() {
+        statusCardView?.let { runCatching { wm.removeView(it) } }
+        statusCardView = null
+        statusCardParams = null
+        if (notifBubbleView == null) mascotView?.hasExternalNotifBubble = false
     }
 
     private fun isDismissed(key: String, tsMs: Long): Boolean {
@@ -396,9 +485,15 @@ class OverlayController(
             }
             setPadding((8 * density).toInt(), (6 * density).toInt(), (8 * density).toInt(), (6 * density).toInt())
         }
+        val isNormal = hub.repository.store.current.petViewMode == com.bloop.core.data.PetViewMode.NORMAL
         val items = listOf(
-            "Water" to { hub.timerEngine.confirmWater(); dismissMiniMenu() },
             "25m" to { hub.timerEngine.start(25, "Focus"); dismissMiniMenu() },
+            "SW" to { hub.timerEngine.startStopwatch("Stopwatch"); dismissMiniMenu() },
+            (if (isNormal) "Compact" else "Normal") to {
+                val next = if (isNormal) com.bloop.core.data.PetViewMode.COMPACT else com.bloop.core.data.PetViewMode.NORMAL
+                hub.repository.store.update { it.copy(petViewMode = next) }
+                dismissMiniMenu()
+            },
             "Nap" to { mascotView?.toggleNap(); dismissMiniMenu() },
             "Dock" to { dockBloop() }
         )

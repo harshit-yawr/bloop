@@ -58,6 +58,12 @@ enum class IslandPlacementMode(val label: String) {
 }
 
 @Serializable
+enum class PetViewMode(val label: String) {
+    COMPACT("Compact"),
+    NORMAL("Normal")
+}
+
+@Serializable
 data class CutoutConfig(
     val placementMode: IslandPlacementMode = IslandPlacementMode.WRAP_CUTOUT,
     val offsetXdp: Float = 0f,
@@ -88,8 +94,11 @@ data class FocusConfig(
     val shortBreakMinutes: Int = 5,
     val presets: List<Int> = listOf(15, 25, 45, 60),
     val bodyDoubleOnIsland: Boolean = true,
+    val isStopwatch: Boolean = false,
     val activeEndEpochMs: Long = 0L,
     val activeTotalSeconds: Int = 0,
+    val stopwatchStartEpochMs: Long = 0L,
+    val stopwatchAccumulatedSeconds: Int = 0,
     val activeLabel: String = "Focus",
     val pausedRemainingSeconds: Int = 0,
     val isPaused: Boolean = false
@@ -150,6 +159,7 @@ data class BloopSettings(
     val hatId: String = "none",
     val personality: PersonalityMode = PersonalityMode.BALANCED,
     val summonedScaleDp: Int = 64,
+    val petViewMode: PetViewMode = PetViewMode.COMPACT,
     val petAutoRoam: Boolean = true,
     val petPerchEdge: String = "BOTTOM", // BOTTOM, LEFT, RIGHT
     val pinnedAppPackages: List<String> = emptyList(),
