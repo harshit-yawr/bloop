@@ -29,6 +29,8 @@ import com.bloop.core.system.BloopSystemHub
 import com.bloop.core.system.CompanionBrain
 import com.bloop.core.system.IslandHeadline
 import com.bloop.core.system.IslandState
+import com.bloop.core.system.freshPreview
+import com.bloop.core.system.canPreviewNotifications
 import com.bloop.sprites.CoatPalette
 import com.bloop.sprites.HatAccessory
 import com.bloop.sprites.MascotState
@@ -91,13 +93,17 @@ class IslandCapsuleView(
     private var peekStartMs = 0L
     private var peekDurationMs = 6_000L
     private var peekKey: String? = null
-    private var lastPeekedKey: String? = null
-    private var lastPeekedTs = 0L
+    private val shownPreviews = LinkedHashMap<String, Long>()
+    private var previewLocked = false
     private val peekIconCache = HashMap<String, android.graphics.drawable.Drawable?>()
     private var peekDragOffsetX = 0f
     private val peekCloseRect = RectF()
     private var peekPayload: PeekBannerPayload? = null
-    private val peekHideRunnable = Runnable { hidePeekBanner() }
+    private val peekHideRunnable = Runnable {
+        val oldStart = peekStartMs
+        maybeShowPeekBanner(state)
+        if (isPeeking && oldStart == peekStartMs) hidePeekBanner()
+    }
 
     private data class PeekBannerPayload(
         val key: String,
@@ -107,6 +113,7 @@ class IslandCapsuleView(
         val body: String,
         val kindLabel: String,
         val accentColor: Int,
+        val isCatchUp: Boolean = false,
         val isOtp: Boolean = false,
         val otpCode: String? = null,
         val targetPage: DeckPage = DeckPage.COMMS,
@@ -122,6 +129,7 @@ class IslandCapsuleView(
             if (!canceled && !isPeeking && !isExpanded && value <= 0.008f) {
                 peekMorphHolder.value = 0f
                 peekPayload = null
+                peekKey = null
                 shrinkWindowToCollapsed()
             }
         }
@@ -164,7 +172,7 @@ class IslandCapsuleView(
 
     private val frameTickRunnable = object : Runnable {
         override fun run() {
-            if (!isAttachedToWindow || !state.device.isScreenOn) {
+            if (!isAttachedToWindow || !state.device.isScreenOn || visibility != VISIBLE) {
                 isAnimatingFrame = false
                 return
             }
@@ -188,11 +196,15 @@ class IslandCapsuleView(
                     blinkActiveUntilMs = now + 360L
                 }
             }
-            waveformTick += 0.28f
+            waveformTick = (now % 20_000L) * (kotlin.math.PI.toFloat() * 2f * 10f / 20_000f)
             invalidate()
+            if ((isExpanded || isPeeking) && !state.device.powerSaveMode && !hub.repository.store.current.reducedMotion) {
+                postOnAnimation(this)
+                return
+            }
             val nextDelay = when {
-                isExpanded -> 33L // silky shader/wave motion when deck is open
-                isPeeking -> 33L // smooth 6-second countdown progress bar!
+                isExpanded || isPeeking -> 100L
+                settings.liquidFlowEnabled && !settings.reducedMotion && !state.device.powerSaveMode -> if (state.media?.isPlaying == true) 24L else 33L
                 state.media?.isPlaying == true || state.activeCall != null -> 90L // smooth ~11 FPS EQ wave, lower CPU than 70ms
                 state.device.powerSaveMode -> 600L
                 else -> stepMs.coerceIn(180L, 420L)
@@ -220,15 +232,33 @@ class IslandCapsuleView(
     }
 
     private fun maybeShowPeekBanner(st: IslandState) {
-        if (isExpanded || hub.isBloopSummoned.value) {
+        if (isExpanded || hub.isBloopSummoned.value || visibility != VISIBLE || !st.device.canPreviewNotifications ||
+            st.activeCall != null || st.activeAlarm != null) {
             if (isPeeking) hidePeekBannerImmediate()
             return
         }
         val lockedScreen = st.device.isLocked && hub.repository.store.current.redactSensitiveOnLockScreen
         val now = System.currentTimeMillis()
-        val candidate: Pair<PeekBannerPayload, Long>? = when (val h = st.headline) {
+        if (isPeeking && previewLocked != lockedScreen) hidePeekBannerImmediate()
+        previewLocked = lockedScreen
+        if (!st.device.isLocked && st.activeOtp == null && isAttachedToWindow) {
+            val missed = hub.eventBus.takeCatchUp()
+            if (missed.isNotEmpty()) {
+                shownPreviews.entries.removeIf { now - it.value > 15000L }
+                shownPreviews.putAll(missed)
+                val label = if (missed.size == 1) "1 new notification" else "${missed.size} new notifications"
+                showPeekBanner(PeekBannerPayload(
+                    key = "bloop:catchup", packageName = "", appLabel = "Bloop",
+                    title = label, body = "While you were away · Tap to open Now",
+                    kindLabel = "INBOX", accentColor = BloopColors.FOCUS_MINT_BRIGHT,
+                    isCatchUp = true, targetPage = DeckPage.NOW
+                ))
+                return
+            }
+        }
+        val candidate: Pair<PeekBannerPayload, Long>? = when (val h = st.freshPreview(now, shownPreviews)) {
             is IslandHeadline.Otp -> {
-                if (now - h.event.detectedAtMs < 6_000L) {
+                if (now - h.event.detectedAtMs <= 15_000L) {
                     PeekBannerPayload(
                         key = h.event.key,
                         packageName = "",
@@ -245,7 +275,7 @@ class IslandCapsuleView(
             }
             is IslandHeadline.Chat -> {
                 val c = h.event
-                if (now - c.timestampMs < 6_000L) {
+                if (now - c.timestampMs <= 15_000L) {
                     val hide = lockedScreen || c.isLockedContent
                     PeekBannerPayload(
                         key = c.key,
@@ -266,13 +296,13 @@ class IslandCapsuleView(
             }
             is IslandHeadline.Email -> {
                 val m = h.event
-                if (now - m.timestampMs < 6_000L) {
+                if (now - m.timestampMs <= 15_000L) {
                     val hide = lockedScreen || m.isLockedContent
                     PeekBannerPayload(
                         key = m.key,
                         packageName = m.packageName,
-                        appLabel = "Gmail",
-                        title = if (hide) "Gmail" else m.sender,
+                        appLabel = "Mail",
+                        title = if (hide) "Mail" else m.sender,
                         body = if (hide) "New notification" else m.subject,
                         kindLabel = when {
                             m.isLockedContent -> "LOCKED"
@@ -287,7 +317,7 @@ class IslandCapsuleView(
             }
             is IslandHeadline.General -> {
                 val a = h.event
-                if (now - a.timestampMs < 6_000L) {
+                if (now - a.timestampMs <= 15_000L) {
                     val hide = lockedScreen || a.isLockedContent
                     PeekBannerPayload(
                         key = a.key,
@@ -305,37 +335,58 @@ class IslandCapsuleView(
             else -> null
         }
 
-        if (candidate == null) {
-            if (isPeeking) hidePeekBanner()
-            return
+        if (isPeeking && peekPayload != null) {
+            val current = peekPayload!!
+            val present = current.isCatchUp || st.activeOtp?.key == current.key || st.chats.any { it.key == current.key } ||
+                st.emails.any { it.key == current.key } || st.alerts.any { it.key == current.key }
+            if (!present) hidePeekBanner()
+            else if (candidate == null) return
+            else if (!candidate.first.isOtp && candidate.first.key != current.key) {
+                // Give the current sender a readable interval, then drain the burst.
+                val remaining = 1800L - (SystemClock.uptimeMillis() - peekStartMs)
+                if (remaining > 0L) {
+                    mainHandler.removeCallbacks(peekHideRunnable)
+                    mainHandler.postDelayed(peekHideRunnable, remaining)
+                    return
+                }
+            }
         }
-        val (payload, ts) = candidate
-        if (payload.key == lastPeekedKey && ts <= lastPeekedTs) return
-        lastPeekedKey = payload.key
-        lastPeekedTs = ts
+        val (payload, ts) = candidate ?: return
+        shownPreviews.entries.removeIf { now - it.value > 15000L }
+        shownPreviews[payload.key] = ts
+        peekDragOffsetX = 0f
         showPeekBanner(payload)
     }
 
+    // A running SpringAnimation defers its new target to the next frame. Replacing
+    // its SpringForce in between leaves the integrator with no final position.
+    private fun SpringAnimation.retarget(target: Float, stiffness: Float, damping: Float) {
+        val reduced = hub.repository.store.current.reducedMotion
+        spring.stiffness = if (reduced) 1000f else stiffness
+        spring.dampingRatio = if (reduced) 1f else damping
+        animateToFinalPosition(target)
+    }
+
     private fun showPeekBanner(payload: PeekBannerPayload) {
+        val alreadyOpen = isPeeking
         mainHandler.removeCallbacks(peekHideRunnable)
         peekPayload = payload
         peekKey = payload.key
         peekStartMs = SystemClock.uptimeMillis()
         peekDurationMs = 6_000L
         isPeeking = true
+        mainHandler.postDelayed(peekHideRunnable, peekDurationMs)
+        if (alreadyOpen) {
+            invalidate()
+            return
+        }
         val screenW = resources.displayMetrics.widthPixels
         val cut = hub.repository.store.current.cutout
         val dropBelowPx = computeDeckTopOffsetPx(cut)
         val bannerH = (64 * density).toInt()
         val expH = dropBelowPx + bannerH + (14 * density).toInt()
         onRequestWindowResize(true, screenW, expH)
-        peekMorphSpring.spring = if (hub.repository.store.current.reducedMotion) {
-            BloopSprings.makeSpring(1000f, 1.0f)
-        } else {
-            BloopSprings.makeSpring(360f, 0.78f)
-        }
-        peekMorphSpring.animateToFinalPosition(1f)
-        mainHandler.postDelayed(peekHideRunnable, peekDurationMs)
+        peekMorphSpring.retarget(1f, 360f, 0.78f)
         ensureTickerRunning()
     }
 
@@ -343,8 +394,7 @@ class IslandCapsuleView(
         mainHandler.removeCallbacks(peekHideRunnable)
         if (!isPeeking && peekMorphHolder.value <= 0.01f) return
         isPeeking = false
-        peekMorphSpring.spring = BloopSprings.makeSpring(400f, 0.90f)
-        peekMorphSpring.animateToFinalPosition(0f)
+        peekMorphSpring.retarget(0f, 400f, 0.90f)
     }
 
     private fun hidePeekBannerImmediate() {
@@ -354,6 +404,8 @@ class IslandCapsuleView(
         peekPayload = null
         peekMorphSpring.cancel()
         peekMorphHolder.value = 0f
+        if (!isExpanded && peekKey != null) shrinkWindowToCollapsed()
+        peekKey = null
     }
 
     fun expand(preferredPage: DeckPage? = null) {
@@ -361,10 +413,13 @@ class IslandCapsuleView(
         pendingSingleTap?.let(mainHandler::removeCallbacks)
         pendingLongPress?.let(mainHandler::removeCallbacks)
         val pages = hub.repository.store.current.enabledPages.sortedBy { it.ordinal }
-        if (preferredPage != null) {
-            pages.indexOf(preferredPage).takeIf { it >= 0 }?.let { activePageIndex = it }
-        } else if (!isExpanded) {
-            activePageIndex = pickSmartPage(pages)
+        val targetPage = preferredPage ?: pickSmartPage(state)
+        activePageIndex = pages.indexOf(targetPage)
+            .takeIf { it >= 0 }
+            ?: pages.indexOf(DeckPage.NOW).coerceAtLeast(0)
+        if (pages.getOrNull(activePageIndex) == DeckPage.NOW) {
+            deckRenderer.resetInboxPage()
+            shownPreviews.putAll(hub.eventBus.takeCatchUp())
         }
         pageSpring.cancel()
         pagePosHolder.value = activePageIndex.toFloat()
@@ -377,14 +432,33 @@ class IslandCapsuleView(
         val expH = dropBelowPx + deckH + (18 * density).toInt() // bottom breathing space for shadow + bounce overshoot!
         // Use full screen width so spring overshoot never clips or shakes against the window edge!
         onRequestWindowResize(true, screenW, expH)
-        morphSpring.spring = if (hub.repository.store.current.reducedMotion) {
-            BloopSprings.makeSpring(1000f, 1.0f)
-        } else {
-            BloopSprings.makeSpring(340f, 0.78f) // Silky liquid settle — zero harsh wall shake!
-        }
-        morphSpring.animateToFinalPosition(1f)
+        morphSpring.retarget(1f, 340f, 0.78f)
         pressSpring.animateToFinalPosition(1f)
         ensureTickerRunning()
+    }
+
+    private fun pickSmartPage(st: IslandState): DeckPage {
+        if (st.activeCall != null || st.activeAlarm != null || st.activeOtp != null ||
+            st.activeNav != null || st.activeProgress != null
+        ) {
+            return DeckPage.NOW
+        }
+        if (st.breathing.active || st.timer.isRunning) {
+            return DeckPage.DAY
+        }
+        val now = System.currentTimeMillis()
+        val freshChat = st.chats.firstOrNull()?.let { now - it.timestampMs in -1_000L..6_000L } == true
+        val freshMail = st.emails.maxByOrNull { it.timestampMs }?.let { now - it.timestampMs in -1_000L..6_000L } == true
+        if (freshChat || freshMail) {
+            return DeckPage.COMMS
+        }
+        if (st.media?.isPlaying == true) {
+            return DeckPage.MEDIA
+        }
+        if (st.waterDue || st.upcomingBlock != null) {
+            return DeckPage.DAY
+        }
+        return DeckPage.NOW
     }
 
     private fun computeDeckTopOffsetPx(cut: com.bloop.core.data.CutoutConfig): Int {
@@ -399,12 +473,7 @@ class IslandCapsuleView(
         deckRenderer.clearPress()
         if (!isExpanded && morphHolder.value <= 0.01f) return
         isExpanded = false
-        morphSpring.spring = if (hub.repository.store.current.reducedMotion) {
-            BloopSprings.makeSpring(1000f, 1.0f)
-        } else {
-            BloopSprings.makeSpring(380f, 0.90f) // Critically damped clean tuck-back into cutout!
-        }
-        morphSpring.animateToFinalPosition(0f)
+        morphSpring.retarget(0f, 380f, 0.90f)
     }
 
     private fun selectPage(idx: Int) {
@@ -418,7 +487,11 @@ class IslandCapsuleView(
         }
     }
 
-    fun pauseForScreenOff() = stopTicker()
+    fun pauseForScreenOff() {
+        if (isExpanded) collapse()
+        hidePeekBannerImmediate()
+        stopTicker()
+    }
 
     private fun shrinkWindowToCollapsed() {
         val c = hub.repository.store.current.cutout
@@ -427,7 +500,9 @@ class IslandCapsuleView(
 
     private fun ensureTickerRunning() {
         if (isAnimatingFrame || !isAttachedToWindow) return
-        val needsLoop = isExpanded ||
+        val prefs = hub.repository.store.current
+        val needsLoop = (prefs.liquidFlowEnabled && !prefs.reducedMotion && !state.device.powerSaveMode) ||
+            isExpanded ||
             isPeeking ||
             state.media?.isPlaying == true ||
             state.timer.isRunning ||
@@ -443,10 +518,12 @@ class IslandCapsuleView(
     private fun stopTicker() {
         isAnimatingFrame = false
         mainHandler.removeCallbacks(frameTickRunnable)
+        removeCallbacks(frameTickRunnable)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        post { if (isAttachedToWindow) applyState(hub.eventBus.state.value) }
         ensureTickerRunning()
     }
 
@@ -511,8 +588,7 @@ class IslandCapsuleView(
         }
 
         val cornerR = (cut.cornerRadiusDp + (30f - cut.cornerRadiusDp) * clampedT) * density
-        val accent = state.media?.accentColor ?: BloopColors.NIGHT_ACCENT_VIOLET
-        pillRenderer.drawPill(canvas, pillBounds, cornerR, clampedT, accent, SystemClock.uptimeMillis() / 1000f, density, allowAurora = !state.device.powerSaveMode)
+        pillRenderer.drawPill(canvas, pillBounds, cornerR, clampedT, density, settings, state, state.device.powerSaveMode)
 
         if (clampedT < 0.42f) {
             val colAlpha = ((1f - clampedT / 0.42f) * 255).toInt().coerceIn(0, 255)
@@ -574,21 +650,20 @@ class IslandCapsuleView(
         val cornerR = (cut.cornerRadiusDp + (24f - cut.cornerRadiusDp) * clampedT) * density
         canvas.drawRoundRect(pillBounds.left, pillBounds.top + 4f * density, pillBounds.right, pillBounds.bottom + 6f * density, cornerR, cornerR, paint)
 
-        pillRenderer.drawPill(canvas, pillBounds, cornerR, clampedT * 0.7f, payload.accentColor, SystemClock.uptimeMillis() / 1000f, density, allowAurora = !state.device.powerSaveMode)
+        pillRenderer.drawPill(canvas, pillBounds, cornerR, clampedT * 0.78f, density, settings, state, state.device.powerSaveMode, peekStartMs)
 
-        // Subtle tinted border
-        strokePaint.color = BloopColors.withAlpha(payload.accentColor, 0.48f * clampedT)
-        strokePaint.strokeWidth = 1.15f * density
-        canvas.drawRoundRect(pillBounds, cornerR, cornerR, strokePaint)
 
         if (clampedT < 0.35f) {
             drawCollapsedContent(canvas, pillBounds, ((1f - clampedT / 0.35f) * 255).toInt().coerceIn(0, 255))
             return
         }
 
-        val contentAlpha = ((clampedT - 0.30f) / 0.70f).coerceIn(0f, 1f)
+        // Delay text until the shell has room. Ease into place without stretching glyphs.
+        val reveal = ((clampedT - 0.40f) / 0.60f).coerceIn(0f, 1f)
+        val contentAlpha = reveal * reveal * (3f - 2f * reveal)
         val save = canvas.saveLayerAlpha(pillBounds, (contentAlpha * 255).toInt().coerceIn(0, 255))
 
+        if (!settings.reducedMotion) canvas.translate(0f, (1f - contentAlpha) * 6f * density)
         // Left app icon (or Bloop sprite for OTP / missing icon)
         val iconSz = 36f * density
         val ix = pillBounds.left + 13f * density
@@ -758,13 +833,20 @@ class IslandCapsuleView(
             }
             is IslandHeadline.Media -> {
                 if (h.snapshot.albumArt != null && !h.snapshot.albumArt!!.isRecycled) {
+                    val bmp = h.snapshot.albumArt!!
                     val artSz = (spriteSz * 0.86f).coerceAtLeast(16f * density)
                     spriteRect.set(leftSlotX, cy - artSz * 0.5f, leftSlotX + artSz, cy + artSz * 0.5f)
                     val saveArt = canvas.save()
                     artClipPath.reset()
                     artClipPath.addRoundRect(spriteRect, artSz * 0.30f, artSz * 0.30f, android.graphics.Path.Direction.CW)
                     canvas.clipPath(artClipPath)
-                    canvas.drawBitmap(h.snapshot.albumArt!!, null, spriteRect, null)
+                    val bw = bmp.width.toFloat().coerceAtLeast(1f)
+                    val bh = bmp.height.toFloat().coerceAtLeast(1f)
+                    val scale = maxOf(spriteRect.width() / bw, spriteRect.height() / bh)
+                    val dw = bw * scale
+                    val dh = bh * scale
+                    arcRect.set(spriteRect.centerX() - dw * 0.5f, spriteRect.centerY() - dh * 0.5f, spriteRect.centerX() + dw * 0.5f, spriteRect.centerY() + dh * 0.5f)
+                    canvas.drawBitmap(bmp, null, arcRect, null)
                     canvas.restoreToCount(saveArt)
                 } else {
                     drawTinyMascot(canvas, leftSlotX, cy - spriteSz * 0.5f, spriteSz, MascotState.MUSIC_BOP, coat, hat)
@@ -791,6 +873,15 @@ class IslandCapsuleView(
                 }
             }
         }
+        if (settings.showDeckBadge && !locked &&
+            (state.chats.isNotEmpty() || state.emails.isNotEmpty() || state.alerts.isNotEmpty())) {
+            val x = leftSlotX + spriteSz - 1f * density
+            val y = cy - spriteSz * 0.33f
+            paint.color = BloopColors.ISLAND_CORE
+            canvas.drawCircle(x, y, 4.2f * density, paint)
+            paint.color = BloopColors.FOCUS_MINT_BRIGHT
+            canvas.drawCircle(x, y, 2.8f * density, paint)
+        }
         if (save >= 0) canvas.restoreToCount(save)
     }
 
@@ -810,7 +901,11 @@ class IslandCapsuleView(
         textPaint.color = color
         val ell = TextUtils.ellipsize(raw, textPaint, maxW.coerceAtLeast(10f), TextUtils.TruncateAt.END).toString()
         val baseline = cy - (textPaint.ascent() + textPaint.descent()) * 0.5f
+        if (hub.repository.store.current.liquidFlowEnabled) {
+            textPaint.setShadowLayer(1.6f * density, 0f, 0.5f * density, 0xEE05091C.toInt())
+        }
         canvas.drawText(ell, x, baseline, textPaint)
+        textPaint.clearShadowLayer()
     }
 
     private fun drawMiniWave(canvas: Canvas, x: Float, cy: Float, color: Int) {
@@ -834,16 +929,6 @@ class IslandCapsuleView(
 
     private fun currentMascotState(): MascotState =
         CompanionBrain.resolveMascotState(state, hub.repository.store.current)
-
-    private fun pickSmartPage(pages: List<DeckPage>): Int {
-        val want = when (state.headline) {
-            is IslandHeadline.Media -> DeckPage.MEDIA
-            is IslandHeadline.Chat, is IslandHeadline.Email -> DeckPage.COMMS
-            is IslandHeadline.Focus, is IslandHeadline.WaterDue, is IslandHeadline.UpcomingEvent -> DeckPage.DAY
-            else -> DeckPage.NOW
-        }
-        return pages.indexOf(want).coerceAtLeast(0)
-    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE && isExpanded) {
@@ -929,12 +1014,12 @@ class IslandCapsuleView(
                     val swipedAway = dragged && (dy < -24f * density || abs(dx) > 64f * density)
                     peekDragOffsetX = 0f
                     if (swipedAway) {
-                        peekPayload?.let { BloopNotificationListener.clearAfterAction(it.key) }
+                        // A swipe hides the preview only. Dismiss individual items in Now.
                         hidePeekBanner()
                     } else if (!dragged) {
                         val p = peekPayload
                         if (p != null && peekCloseRect.contains(event.x, event.y)) {
-                            BloopNotificationListener.clearAfterAction(p.key)
+                            // Close the preview without marking a message as read.
                             hidePeekBanner()
                         } else if (p != null && p.isOtp && !p.otpCode.isNullOrBlank() &&
                             !(state.device.isLocked && hub.repository.store.current.redactSensitiveOnLockScreen)
@@ -1001,16 +1086,19 @@ class IslandCapsuleView(
         when (val h = state.headline) {
             is IslandHeadline.Call -> BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
             is IslandHeadline.Chat -> {
-                BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
-                BloopNotificationListener.clearAfterAction(h.event.key)
+                if (BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)) {
+                    BloopNotificationListener.clearAfterAction(h.event.key)
+                } else expand(DeckPage.NOW)
             }
             is IslandHeadline.Email -> {
-                BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
-                BloopNotificationListener.clearAfterAction(h.event.key)
+                if (BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)) {
+                    BloopNotificationListener.clearAfterAction(h.event.key)
+                } else expand(DeckPage.NOW)
             }
             is IslandHeadline.General -> {
-                BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
-                BloopNotificationListener.clearAfterAction(h.event.key)
+                if (BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)) {
+                    BloopNotificationListener.clearAfterAction(h.event.key)
+                } else expand(DeckPage.NOW)
             }
             is IslandHeadline.Nav -> BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)
             is IslandHeadline.Progress -> BloopNotificationListener.sendPendingIntent(context, h.event.contentIntent)

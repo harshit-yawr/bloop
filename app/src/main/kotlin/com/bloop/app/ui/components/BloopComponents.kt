@@ -1,5 +1,6 @@
 package com.bloop.app.ui.components
 
+import kotlinx.coroutines.launch
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -117,6 +118,7 @@ fun SanctuaryRoomPreview(
     speechText: String?,
     reducedMotion: Boolean,
     onTapMascot: () -> Unit,
+    patCount: Int,
     unreadMailCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -124,19 +126,22 @@ fun SanctuaryRoomPreview(
     val spritePainter = remember { PixelSpritePainter() }
     val propDest = remember { android.graphics.RectF() }
     var tick by remember { mutableFloatStateOf(0f) }
-    var bounce by remember { mutableStateOf(false) }
+    var bounce by remember(reducedMotion) { mutableStateOf(false) }
     val bounceScale by animateFloatAsState(
         targetValue = if (bounce) 1.18f else 1f,
         animationSpec = spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMedium),
         label = "mascotBounce"
     )
-    var burstEpoch by remember { mutableIntStateOf(0) }
-    val burstProgress = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(burstEpoch) {
-        if (burstEpoch > 0) {
-            burstProgress.snapTo(0f)
-            burstProgress.animateTo(1f, androidx.compose.animation.core.tween(680))
+    val burstProgress = remember(reducedMotion) { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(patCount) {
+        if (patCount == 0 || reducedMotion) return@LaunchedEffect
+        bounce = true
+        burstProgress.snapTo(0f)
+        launch {
+            delay(150L)
+            bounce = false
         }
+        burstProgress.animateTo(1f, androidx.compose.animation.core.tween(680))
     }
 
     LaunchedEffect(reducedMotion) {
@@ -144,12 +149,6 @@ fun SanctuaryRoomPreview(
         while (true) {
             delay(50L)
             tick = (tick + 0.018f) % 1000f
-        }
-    }
-    LaunchedEffect(bounce) {
-        if (bounce) {
-            delay(180L)
-            bounce = false
         }
     }
 
@@ -163,12 +162,10 @@ fun SanctuaryRoomPreview(
             .border(1.dp, Color.White.copy(alpha = if (gradient.isDark) 0.14f else 0.6f), RoundedCornerShape(30.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                bounce = true
-                burstEpoch++
-                onTapMascot()
-            }
+                indication = null,
+                onClickLabel = "Pat Bloop",
+                onClick = onTapMascot
+            )
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
@@ -325,13 +322,15 @@ fun SanctuaryRoomPreview(
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 44.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 48.dp),
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xFFFFFDF8),
                 shadowElevation = 6.dp
             ) {
                 Text(
                     speechText,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     color = Color(BloopColors.DAY_INK_PRIMARY),
                     fontFamily = FredokaFontFamily,
                     fontWeight = FontWeight.SemiBold,
@@ -352,8 +351,8 @@ fun SanctuaryRoomPreview(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 16.dp)
                 .graphicsLayer {
-                    scaleX = bounceScale
-                    scaleY = bounceScale
+                    scaleX = if (reducedMotion) 1f else bounceScale
+                    scaleY = scaleX
                 }
         )
     }

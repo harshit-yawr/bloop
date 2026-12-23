@@ -14,6 +14,14 @@ import java.time.LocalTime
 
 class CompanionBrainAndSkyTest {
     @Test
+    fun manualNapOverridesFocusUntilWake() {
+        val state = IslandState(timer = FocusTimerSnapshot(isRunning = true), waterDue = true)
+        val settings = BloopSettings()
+        assertEquals(MascotState.SLEEP_BUBBLE, CompanionBrain.resolveMascotState(state, settings, forcedNap = true))
+        assertEquals(MascotState.WORK_LAPTOP, CompanionBrain.resolveMascotState(state, settings))
+    }
+
+    @Test
     fun sleepWindowHandlesMidnightWraparound() {
         assertTrue(CompanionBrain.isInSleepWindow(23 * 60 + 30, 23 * 60, 7 * 60))
         assertTrue(CompanionBrain.isInSleepWindow(2 * 60, 23 * 60, 7 * 60))

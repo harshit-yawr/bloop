@@ -45,6 +45,7 @@ import com.bloop.sprites.BloopPixelIcon
 import com.bloop.sprites.CoatPalette
 import com.bloop.sprites.HatAccessory
 import com.bloop.sprites.SpriteAtlasCache
+import com.bloop.sprites.MascotState
 
 @Composable
 fun HomeScreen(
@@ -66,14 +67,24 @@ fun HomeScreen(
     val a11yFallback = BloopAccessibilityService.instance == null && permissions.drawOverApps
     var forcedNap by remember { mutableStateOf(false) }
 
+    var patCount by remember { mutableIntStateOf(0) }
+    val pat: () -> Unit = {
+        forcedNap = false
+        patCount++
+        hub.eventBus.triggerCelebration(1200L)
+        hub.soundAndHaptics.playBloop()
+    }
     val mascotState = CompanionBrain.resolveMascotState(state, settings, forcedNap = forcedNap)
     val speech = when {
         state.breathing.active -> "${state.breathing.phase.label}..."
+        mascotState == MascotState.HAPPY_JUMP -> "♡"
+        mascotState == MascotState.DRINK_WATER -> "Sip logged!"
+        forcedNap && mascotState == MascotState.SLEEP_BUBBLE -> "Zzz… tap to wake"
+        forcedNap -> null
+        state.timer.isRunning -> if (state.timer.isPaused) "On a break" else "Focusing with you"
+        state.media?.isPlaying == true -> state.media?.title?.takeIf { it.isNotBlank() }?.let { "♪ $it" } ?: "♪ Music"
         state.waterDue -> "Did you drink water?"
-        state.timer.isRunning -> "${state.timer.formatted()} · ${state.timer.label}"
-        state.media?.isPlaying == true -> "♪ ${state.media?.title?.take(20)}"
         state.upcomingBlock != null -> "${state.upcomingBlock!!.first.title} in ${state.upcomingBlock!!.second}m"
-        forcedNap -> "Zzz... tap to wake"
         else -> null
     }
 
@@ -108,7 +119,12 @@ fun HomeScreen(
                     }
                 )
                 StatusDotPill(
-                    text = if (permissions.canShowIsland && settings.islandEnabled) "Live" else "Setup",
+                    text = when {
+                        !permissions.canShowIsland -> "Setup"
+                        !settings.islandEnabled -> "Off"
+                        a11yFallback -> "Overlay"
+                        else -> "Live"
+                    },
                     dotColor = if (permissions.canShowIsland && settings.islandEnabled) pal.mint else pal.amber,
                     modifier = Modifier.bounceClick(0.92f) { onOpenPermissions() }
                 )
@@ -117,7 +133,7 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        if (a11yFallback) {
+        if (a11yFallback && settings.islandEnabled) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -132,7 +148,7 @@ fun HomeScreen(
             ) {
                 PixelIconCompose(hub.spriteCache, BloopPixelIcon.SHIELD, size = 20.dp)
                 Text(
-                    "Fallback mode: status bar may block taps · Tap to restore Cutout Island",
+                    "If the status bar blocks taps, tap here to open Accessibility settings.",
                     fontFamily = MontserratFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -153,11 +169,8 @@ fun HomeScreen(
             speechText = speech,
             reducedMotion = settings.reducedMotion,
             unreadMailCount = state.emails.size,
-            onTapMascot = {
-                forcedNap = false
-                hub.eventBus.triggerCelebration(1200L)
-                hub.soundAndHaptics.playBloop()
-            },
+            onTapMascot = pat,
+            patCount = patCount,
             modifier = Modifier.staggeredReveal(1)
         )
 
@@ -167,6 +180,7 @@ fun HomeScreen(
         BloopHeroButton(
             text = when {
                 !permissions.canShowIsland -> "Enable Overlay to Summon ›"
+                isSummoned && !settings.islandEnabled -> "Bring Bloop Home"
                 isSummoned -> "Send Bloop Back to Island"
                 else -> "Summon Bloop on Screen ›"
             },
@@ -186,11 +200,7 @@ fun HomeScreen(
             Modifier.fillMaxWidth().staggeredReveal(3),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            PixelActionTile(hub.spriteCache, "Pat", BloopPixelIcon.SUMMON, Color(0xFFFF6B8A), Modifier.weight(1f)) {
-                forcedNap = false
-                hub.eventBus.triggerCelebration(1200L)
-                hub.soundAndHaptics.playBloop()
-            }
+            PixelActionTile(hub.spriteCache, "Pat", BloopPixelIcon.SUMMON, Color(0xFFFF6B8A), Modifier.weight(1f), pat)
             PixelActionTile(hub.spriteCache, "Water", BloopPixelIcon.WATER, pal.sky, Modifier.weight(1f)) {
                 hub.timerEngine.confirmWater()
             }
@@ -202,6 +212,34 @@ fun HomeScreen(
             }
         }
 
+        Spacer(Modifier.height(16.dp))
+
+        val timer = state.timer
+        Row(
+            Modifier.fillMaxWidth().staggeredReveal(4),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (timer.isRunning) {
+                BloopPillChip(
+                    (if (timer.isStopwatch) "↑ " else "") + timer.formatted() + " ›",
+                    false, Modifier.weight(1f), onClick = onNavigateToDay
+                )
+                BloopPillChip(if (timer.isPaused) "Resume" else "Pause", true, Modifier.weight(1f)) {
+                    hub.timerEngine.pauseOrResume()
+                }
+            } else {
+                val minutes = settings.focus.defaultMinutes.coerceIn(1, 240)
+                BloopPillChip("Focus · ${minutes}m", false, Modifier.weight(1f)) {
+                    forcedNap = false
+                    hub.timerEngine.start(minutes)
+                }
+                BloopPillChip("Stopwatch", false, Modifier.weight(1f)) {
+                    forcedNap = false
+                    hub.timerEngine.startStopwatch()
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
 
         // Camera Cutout Safe Preview Card

@@ -44,6 +44,9 @@ object CompanionBrain {
             return MascotState.CHARGE_ZAP
         }
 
+        // A manual nap overrides background activities without stopping them.
+        if (forcedNap) return MascotState.SLEEP_BUBBLE
+
         // Low-battery tired mood (when not charging!)
         if (!state.device.isCharging && state.device.batteryPercent <= 15) {
             return MascotState.BATTERY_LOW
@@ -92,9 +95,9 @@ object CompanionBrain {
             }
         }
 
-        // Sleep schedule or forced nap
+        // Sleep schedule
         val nowMin = nowTime.hour * 60 + nowTime.minute
-        if (forcedNap || (settings.sleep.enabled && isInSleepWindow(nowMin, settings.sleep.bedtimeMinutes, settings.sleep.wakeMinutes))) {
+        if (settings.sleep.enabled && isInSleepWindow(nowMin, settings.sleep.bedtimeMinutes, settings.sleep.wakeMinutes)) {
             return MascotState.SLEEP_BUBBLE
         }
 

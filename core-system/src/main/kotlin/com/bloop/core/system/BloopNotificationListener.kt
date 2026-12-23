@@ -2,6 +2,8 @@ package com.bloop.core.system
 
 import android.app.ActivityOptions
 import android.app.Notification
+import com.bloop.core.data.BloopSettings
+import com.bloop.core.data.keepsAndroidCopy
 import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
@@ -20,6 +22,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class BloopNotificationListener : NotificationListenerService() {
 
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val recentChildren = mutableMapOf<String, Long>()
+    private val summaryKeys = mutableMapOf<String, String>()
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
@@ -29,31 +35,50 @@ class BloopNotificationListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        handler.removeCallbacksAndMessages(null)
+        recentChildren.clear()
+        summaryKeys.clear()
         if (instance === this) instance = null
         BloopSystemRegistry.mediaBridge?.detachListener()
         super.onListenerDisconnected()
+        // Android still checks the user's notification-access grant before rebinding.
+        runCatching { requestRebind(android.content.ComponentName(this, BloopNotificationListener::class.java)) }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
-        val hub = BloopSystemRegistry.ensureInitialized(applicationContext)
-        val settings = hub.repository.store.current
-
-        // If a package has intercepted notifications, also clear its ghost group summary banner.
-        val notif = sbn.notification
-        val isSummary = notif != null && (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
-        if (isSummary && settings.interceptSystemNotifications && sbn.packageName in interceptedPackages) {
-            suppressSystemCopy(sbn.key)
+        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) {
+            // Some apps post only a summary. Wait for a matching child before deciding.
+            val group = sbn.groupKey
+            handler.postDelayed({
+                val active = runCatching { getActiveNotifications(arrayOf(sbn.key)) }.getOrNull()
+                    ?.firstOrNull() ?: return@postDelayed
+                if (active.postTime != sbn.postTime) return@postDelayed
+                if (System.currentTimeMillis() - (recentChildren[group] ?: 0L) < 2000L) return@postDelayed
+                if (isMessageSummary(active)) {
+                    summaryKeys[group] = active.key
+                    receive(active, summary = true)
+                }
+            }, 350L)
             return
         }
+        receive(sbn)
+    }
 
-        val parsed = NotificationParser.parse(applicationContext, sbn, settings) ?: return
-        // Ignore stale echo updates right after user replied/read/dismissed this notification from Bloop!
-        val actedAt = actedKeys[sbn.key]
-        if (actedAt != null) {
-            if (System.currentTimeMillis() - actedAt < ACTED_COOLDOWN_MS) return
-            actedKeys.remove(sbn.key)
+    private fun receive(sbn: StatusBarNotification, summary: Boolean = false) {
+        val hub = BloopSystemRegistry.ensureInitialized(applicationContext)
+        val settings = hub.repository.store.current
+        val parsed = NotificationParser.parse(applicationContext, sbn, settings, allowSummary = summary) ?: return
+        val now = System.currentTimeMillis()
+        if (!summary && sbn.isGroup) {
+            recentChildren.entries.removeIf { now - it.value > 2000L }
+            recentChildren[sbn.groupKey] = now
+            summaryKeys.remove(sbn.groupKey)?.let { hub.eventBus.removeByKey(it) }
         }
+        // Reused thread keys are normal. Suppress only reposts of the acted-on version.
+        actedKeys.entries.removeIf { now - it.value > ACTED_COOLDOWN_MS }
+        if (sbn.postTime <= (actedKeys[sbn.key] ?: -1L)) return
+        actedKeys.remove(sbn.key)
         if (parsed is NotificationParser.ParsedNotification.Blocked) {
             hub.repository.recordNotificationStat("blocked")
             if (settings.cancelBlockedSystemNotifications && sbn.isClearable) {
@@ -61,27 +86,40 @@ class BloopNotificationListener : NotificationListenerService() {
             }
             return
         }
+        hub.deviceMonitor.refreshScreenState()
         dispatchParsed(hub.eventBus, parsed)
+        val device = hub.eventBus.state.value.device
+        // Decide before writing statistics to disk. Never remove Android delivery while locked.
+        val intercept = shouldIntercept(parsed) && shouldKeepInIslandOnly(
+            settings, device, sbn.packageName, sbn.isClearable,
+            hub.canDisplayNotifications?.invoke() == true, now - sbn.postTime
+        )
+        if (device.canPreviewNotifications && shouldPlayNotifChime(parsed) && !summary) {
+            // An audible Android copy already owns the sound. Never layer a second chime.
+            val nativeSound = !intercept && runCatching {
+                val rank = Ranking()
+                currentRanking.getRanking(sbn.key, rank) && rank.channel?.sound != null &&
+                    rank.importance >= android.app.NotificationManager.IMPORTANCE_DEFAULT
+            }.getOrDefault(sbn.packageName == "com.whatsapp")
+            if (!nativeSound) {
+                val result = runCatching { hub.soundAndHaptics.playNotifChime() }.getOrNull()
+                if (result == null || result == BloopSoundAndHaptics.ChimeResult.FAILED) {
+                    recordFreshStat(hub, parsed)
+                    return
+                }
+            }
+        }
+        if (intercept && !summary) suppressSystemCopy(sbn.key)
         recordFreshStat(hub, parsed)
-
-        // Play Bloop's soft 2-note pixel notification chime for fresh arrivals (never calls/alarms/progress!)
-        if (shouldPlayNotifChime(parsed)) {
-            hub.soundAndHaptics.playNotifChime()
-        }
-
-        if (settings.interceptSystemNotifications && sbn.isClearable && shouldIntercept(parsed)) {
-            interceptedPackages.add(sbn.packageName)
-            suppressSystemCopy(sbn.key)
-        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
+        summaryKeys.remove(sbn.groupKey, key)
         // If Bloop itself canceled this system notification to intercept it, keep it alive in Bloop!
-        val suppressedAt = suppressedKeys[key]
+        val suppressedAt = suppressedKeys.remove(key)
         if (suppressedAt != null) {
             if (System.currentTimeMillis() - suppressedAt < SUPPRESS_TTL_MS) return
-            suppressedKeys.remove(key)
         }
         BloopSystemRegistry.eventBus?.removeByKey(key)
     }
@@ -127,7 +165,7 @@ class BloopNotificationListener : NotificationListenerService() {
     private fun suppressSystemCopy(key: String) {
         pruneSuppressed()
         suppressedKeys[key] = System.currentTimeMillis()
-        runCatching { cancelNotification(key) }
+        runCatching { cancelNotification(key) }.onFailure { suppressedKeys.remove(key) }
     }
 
     private fun pruneSuppressed() {
@@ -139,9 +177,15 @@ class BloopNotificationListener : NotificationListenerService() {
         val hub = BloopSystemRegistry.ensureInitialized(applicationContext)
         val list = runCatching { activeNotifications }.getOrNull() ?: return
         val settings = hub.repository.store.current
-        // Pass 1: parse & intercept real child notifications
+        hub.deviceMonitor.refreshScreenState()
+        // Rebuild the inbox without cancelling notifications or chiming on reconnect.
+        val groups = list.filter { it.isGroup && it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            .mapTo(mutableSetOf()) { it.groupKey }
         list.forEach { sbn ->
-            val parsed = NotificationParser.parse(applicationContext, sbn, settings) ?: return@forEach
+            val summary = sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            if (summary && (sbn.groupKey in groups || !isMessageSummary(sbn))) return@forEach
+            if (summary) summaryKeys[sbn.groupKey] = sbn.key
+            val parsed = NotificationParser.parse(applicationContext, sbn, settings, allowSummary = summary) ?: return@forEach
             if (parsed is NotificationParser.ParsedNotification.Blocked) {
                 if (settings.cancelBlockedSystemNotifications && sbn.isClearable) {
                     runCatching { cancelNotification(sbn.key) }
@@ -149,21 +193,14 @@ class BloopNotificationListener : NotificationListenerService() {
                 return@forEach
             }
             dispatchParsed(hub.eventBus, parsed)
-            if (settings.interceptSystemNotifications && sbn.isClearable && shouldIntercept(parsed)) {
-                interceptedPackages.add(sbn.packageName)
-                suppressSystemCopy(sbn.key)
-            }
-        }
-        // Pass 2: clear orphaned GROUP_SUMMARY icons for packages we intercepted
-        if (settings.interceptSystemNotifications) {
-            list.forEach { sbn ->
-                val isSummary = sbn.notification != null && (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
-                if (isSummary && sbn.isClearable && sbn.packageName in interceptedPackages) {
-                    suppressSystemCopy(sbn.key)
-                }
-            }
         }
     }
+
+    private fun isMessageSummary(sbn: StatusBarNotification): Boolean =
+        sbn.notification.category == Notification.CATEGORY_MESSAGE ||
+            sbn.notification.extras.containsKey(Notification.EXTRA_MESSAGES) ||
+            sbn.notification.extras.containsKey(Notification.EXTRA_TEXT_LINES) ||
+            sbn.notification.channelId.orEmpty().contains("direct", true)
 
     private fun dispatchParsed(bus: IslandEventBus, parsed: NotificationParser.ParsedNotification) {
         when (parsed) {
@@ -187,7 +224,6 @@ class BloopNotificationListener : NotificationListenerService() {
         private const val ACTED_COOLDOWN_MS = 12_000L
         private val suppressedKeys = ConcurrentHashMap<String, Long>()
         private val actedKeys = ConcurrentHashMap<String, Long>()
-        private val interceptedPackages = ConcurrentHashMap.newKeySet<String>()
 
         @Volatile var instance: BloopNotificationListener? = null
             private set
@@ -204,21 +240,6 @@ class BloopNotificationListener : NotificationListenerService() {
             actedKeys[key] = System.currentTimeMillis()
             runCatching { instance?.cancelNotification(key) }
             BloopSystemRegistry.eventBus?.removeByKey(key)
-        }
-
-        fun clearSeenForPackage(packageName: String) {
-            runCatching {
-                val active = instance?.activeNotifications ?: return@runCatching
-                active.forEach { sbn ->
-                    if (sbn.packageName == packageName && sbn.isClearable &&
-                        sbn.notification?.category != Notification.CATEGORY_CALL &&
-                        sbn.notification?.category != Notification.CATEGORY_ALARM
-                    ) {
-                        suppressedKeys.remove(sbn.key)
-                    }
-                }
-            }
-            BloopSystemRegistry.eventBus?.clearSeenForPackage(packageName)
         }
 
         fun sendAction(context: Context, action: NotificationActionRef?): Boolean {
@@ -264,3 +285,10 @@ class BloopNotificationListener : NotificationListenerService() {
         }
     }
 }
+
+internal fun shouldKeepInIslandOnly(
+    settings: BloopSettings, device: DeviceStatus, packageName: String,
+    clearable: Boolean, overlayReady: Boolean, ageMs: Long
+): Boolean = !settings.keepsAndroidCopy(packageName) &&
+    clearable && overlayReady && device.canPreviewNotifications && settings.islandEnabled &&
+    ageMs in -1000L..10000L && device.foregroundPackage !in settings.privacyBlocklistPackages

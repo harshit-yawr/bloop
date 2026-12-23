@@ -32,6 +32,7 @@ object NotificationParser {
         "org.telegram.messenger",
         "org.telegram.plus",
         "com.instagram.android",
+        "com.instagram.lite",
         "com.google.android.apps.messaging",
         "com.samsung.android.messaging",
         "com.discord",
@@ -76,16 +77,17 @@ object NotificationParser {
         context: Context,
         sbn: StatusBarNotification,
         settings: BloopSettings,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        allowSummary: Boolean = false
     ): ParsedNotification? {
         val pkg = sbn.packageName ?: return null
         if (pkg == context.packageName) return null
 
         val notif = sbn.notification ?: return null
         val extras = notif.extras ?: return null
-        // Always skip noisy group summary containers — Android posts real child records per thread.
+        // A summary is a fallback only when no child notification was delivered.
         val isSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
-        if (isSummary) return null
+        if (isSummary && !allowSummary) return null
 
         // Never block active phone calls or clock alarms!
         val isCriticalCallOrAlarm = notif.category == Notification.CATEGORY_CALL ||
@@ -95,10 +97,15 @@ object NotificationParser {
         }
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+            .ifBlank { extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString().orEmpty() }
+            .ifBlank { extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty() }
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val body = bigText.ifEmpty { text }
+            .ifBlank { extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.lastOrNull()?.toString().orEmpty() }
+            .ifBlank { extractMessagingLines(notif, title, "", nowMs).lastOrNull()?.text.orEmpty() }
+            .ifBlank { notif.tickerText?.toString().orEmpty() }
         if (title.isEmpty() && body.isEmpty()) return null
 
         // Check user-defined blocked keywords (case-insensitive substring match)
@@ -210,7 +217,12 @@ object NotificationParser {
             // 6. Chat / MessagingStyle threads (avoid classifying promo/account alerts from chat apps as chats!)
             notif.category == Notification.CATEGORY_MESSAGE ||
                 actions.any { it.remoteInput != null } ||
-                (pkg in CHAT_PACKAGES && extras.containsKey(Notification.EXTRA_MESSAGES)) -> {
+                extras.containsKey(Notification.EXTRA_MESSAGES) ||
+                (pkg in CHAT_PACKAGES && (
+                    extras.containsKey(Notification.EXTRA_CONVERSATION_TITLE) ||
+                    notif.channelId.orEmpty().contains("direct", ignoreCase = true) ||
+                    notif.channelId.orEmpty().contains("message", ignoreCase = true)
+                )) -> {
                 val lines = if (isLocked) emptyList() else extractMessagingLines(notif, title, body, nowMs)
                 val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
                 val isGroup = !isLocked && (extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) || !convTitle.isNullOrEmpty())

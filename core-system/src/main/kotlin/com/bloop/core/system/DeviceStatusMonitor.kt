@@ -99,6 +99,16 @@ class DeviceStatusMonitor(
         registered = false
     }
 
+    // Some lock screens finish dismissing after the screen-on broadcast.
+    fun refreshScreenState() {
+        val interactive = power.isInteractive
+        val locked = isKeyguardLocked()
+        val current = eventBus.state.value.device
+        if (current.isScreenOn != interactive || current.isLocked != locked) {
+            eventBus.updateDevice { it.copy(isScreenOn = interactive, isLocked = locked) }
+        }
+    }
+
     fun syncCurrentDeviceSnapshot() {
         val volMax = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val vol = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / volMax).coerceIn(0, 100)

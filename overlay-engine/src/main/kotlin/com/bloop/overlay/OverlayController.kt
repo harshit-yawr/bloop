@@ -1,5 +1,8 @@
 package com.bloop.overlay
 
+import com.bloop.core.system.freshPreview
+import com.bloop.core.system.canPreviewNotifications
+import com.bloop.core.system.IslandHeadline
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -54,9 +57,14 @@ class OverlayController(
     private var observeJob: Job? = null
     private var isSummoned = false
 
+    private val canDisplayNotifications = {
+        islandView?.let { it.isAttachedToWindow && it.isShown } == true
+    }
+
     fun start() {
         if (!canAttach()) return
         if (islandView == null) attachIsland()
+        hub.canDisplayNotifications = canDisplayNotifications
         hub.onScreenStateChanged = { screenOn ->
             if (screenOn) {
                 islandView?.applyState(hub.eventBus.state.value)
@@ -87,7 +95,7 @@ class OverlayController(
                 iv.applyState(ev)
                 mascotView?.visibility = if (shouldHide) android.view.View.GONE else android.view.View.VISIBLE
                 mascotView?.applyState(ev)
-                if (shouldHide || !isSummoned) {
+                if (shouldHide || !isSummoned || !ev.device.canPreviewNotifications) {
                     detachNotifBubble()
                     detachStatusCard()
                 } else {
@@ -99,6 +107,7 @@ class OverlayController(
     }
 
     fun stop() {
+        if (hub.canDisplayNotifications === canDisplayNotifications) hub.canDisplayNotifications = null
         observeJob?.cancel()
         observeJob = null
         dismissMiniMenu()
@@ -297,13 +306,12 @@ class OverlayController(
         ev.activeCall?.takeIf { !isDismissed(it.key, it.startedAtMs) }?.let { return MascotNotifItem.Call(it) }
         ev.activeOtp?.takeIf { !isDismissed(it.key, it.detectedAtMs) }?.let { return MascotNotifItem.Otp(it) }
         // Only pop FRESH arrivals above Bloop so old notifications (e.g. Hotspot) never linger permanently!
-        ev.chats.firstOrNull { !isDismissed(it.key, it.timestampMs) && (now - it.timestampMs) < 12_000L }
-            ?.let { return MascotNotifItem.Chat(it) }
-        ev.emails.firstOrNull { !isDismissed(it.key, it.timestampMs) && (now - it.timestampMs) < 12_000L }
-            ?.let { return MascotNotifItem.Email(it) }
-        ev.alerts.firstOrNull { !isDismissed(it.key, it.timestampMs) && (now - it.timestampMs) < 10_000L }
-            ?.let { return MascotNotifItem.Alert(it) }
-        return null
+        return when (val preview = ev.freshPreview(now, dismissedBubbleTimestamps)) {
+            is IslandHeadline.Chat -> MascotNotifItem.Chat(preview.event)
+            is IslandHeadline.Email -> MascotNotifItem.Email(preview.event)
+            is IslandHeadline.General -> MascotNotifItem.Alert(preview.event)
+            else -> null
+        }
     }
 
     private fun scheduleBubbleAutoHide(item: MascotNotifItem) {

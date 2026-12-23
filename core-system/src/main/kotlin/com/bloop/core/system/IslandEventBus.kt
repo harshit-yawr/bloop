@@ -1,17 +1,19 @@
 package com.bloop.core.system
 
+import com.bloop.core.data.IslandActivity
+import com.bloop.core.data.PriorityRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Thread-safe event arbiter powering both the zero-Compose overlay engine and Compose companion app.
- * Handles deduplication, burst throttling, OTP 60s expiry, priority selection, and lock-screen safety.
+ * Handles deduplication, thread updates, OTP 60s expiry, priority selection, and lock-screen safety.
  */
 class IslandEventBus {
     private val lock = Any()
-    private val lastBurstMs = ConcurrentHashMap<String, Long>()
+    private var priority = PriorityRules()
+    fun setPriority(rules: PriorityRules) = mutate { priority = rules.normalized() }
 
     private val chatsMap = LinkedHashMap<String, ChatThreadEvent>()
     private val emailsMap = LinkedHashMap<String, EmailEvent>()
@@ -38,27 +40,51 @@ class IslandEventBus {
     private val _state = MutableStateFlow(IslandState())
     val state: StateFlow<IslandState> = _state.asStateFlow()
 
+    // Keys only. The content stays in the bounded live inbox and is never persisted.
+    private val awayKeys = linkedSetOf<String>()
+
+    private fun trackArrival(key: String) {
+        awayKeys.remove(key)
+        if (device.isLocked || !device.isScreenOn) awayKeys.add(key)
+        awayKeys.removeAll { it !in chatsMap && it !in emailsMap && it !in alertsMap }
+    }
+
+    fun takeCatchUp(): Map<String, Long> = synchronized(lock) {
+        if (!device.isScreenOn || device.isLocked || activeCall != null || activeAlarm != null || awayKeys.isEmpty()) {
+            return@synchronized emptyMap()
+        }
+        val pending = awayKeys.mapNotNull { key ->
+            val time = chatsMap[key]?.timestampMs ?: emailsMap[key]?.timestampMs ?: alertsMap[key]?.timestampMs
+            time?.let { key to it }
+        }.toMap()
+        awayKeys.clear()
+        pending
+    }
+
     fun upsertChat(event: ChatThreadEvent) = mutate {
-        if (isThrottled("chat:${event.key}", event.timestampMs)) return@mutate
+        if ((chatsMap[event.key]?.timestampMs ?: 0L) > event.timestampMs) return@mutate
         chatsMap.remove(event.key)
         chatsMap[event.key] = event
         trimOldest(chatsMap, MAX_CHATS)
+        trackArrival(event.key)
         peekUntilMs = System.currentTimeMillis() + PEEK_DURATION_MS
     }
 
     fun upsertEmail(event: EmailEvent) = mutate {
-        if (isThrottled("mail:${event.key}", event.timestampMs)) return@mutate
+        if ((emailsMap[event.key]?.timestampMs ?: 0L) > event.timestampMs) return@mutate
         emailsMap.remove(event.key)
         emailsMap[event.key] = event
         trimOldest(emailsMap, MAX_EMAILS)
+        trackArrival(event.key)
         peekUntilMs = System.currentTimeMillis() + PEEK_DURATION_MS
     }
 
     fun upsertAlert(event: GenericAlertEvent) = mutate {
-        if (isThrottled("alert:${event.key}", event.timestampMs)) return@mutate
+        if ((alertsMap[event.key]?.timestampMs ?: 0L) > event.timestampMs) return@mutate
         alertsMap.remove(event.key)
         alertsMap[event.key] = event
         trimOldest(alertsMap, MAX_ALERTS)
+        trackArrival(event.key)
         peekUntilMs = System.currentTimeMillis() + 4500L
     }
 
@@ -76,6 +102,7 @@ class IslandEventBus {
     fun setProgress(progress: ProgressEvent?) = mutate { activeProgress = progress }
 
     fun removeByKey(key: String) = mutate {
+        awayKeys.remove(key)
         chatsMap.remove(key)
         emailsMap.remove(key)
         alertsMap.remove(key)
@@ -84,22 +111,6 @@ class IslandEventBus {
         if (activeOtp?.key == key) activeOtp = null
         if (activeNav?.key == key) activeNav = null
         if (activeProgress?.key == key) activeProgress = null
-    }
-
-    /** Clears seen chats, emails, and general alerts when the user opens that app directly! */
-    fun clearSeenForPackage(packageName: String) {
-        if (packageName.isBlank()) return
-        val hasAny = synchronized(lock) {
-            chatsMap.values.any { it.packageName == packageName } ||
-                emailsMap.values.any { it.packageName == packageName } ||
-                alertsMap.values.any { it.packageName == packageName }
-        }
-        if (!hasAny) return
-        mutate {
-            chatsMap.entries.removeIf { it.value.packageName == packageName }
-            emailsMap.entries.removeIf { it.value.packageName == packageName }
-            alertsMap.entries.removeIf { it.value.packageName == packageName }
-        }
     }
 
     fun setMedia(active: MediaSnapshot?, all: List<MediaSnapshot>) = mutate {
@@ -131,6 +142,9 @@ class IslandEventBus {
     }
 
     fun pruneExpired(nowMs: Long = System.currentTimeMillis()) = mutate {
+        // Emit a changed snapshot even when the headline stays the same.
+        if (nowMs >= celebrationUntilMs) celebrationUntilMs = 0L
+        if (nowMs >= waterSipUntilMs) waterSipUntilMs = 0L
         val otp = activeOtp
         if (otp != null && nowMs >= otp.expiresAtMs) activeOtp = null
         val dev = device
@@ -142,13 +156,6 @@ class IslandEventBus {
     fun clearTransientOnScreenOff() = mutate {
         peekUntilMs = 0L
         device = device.copy(isScreenOn = false)
-    }
-
-    private fun isThrottled(id: String, nowMs: Long): Boolean {
-        val prev = lastBurstMs[id] ?: 0L
-        if (nowMs - prev in 1..349L) return true
-        lastBurstMs[id] = nowMs
-        return false
     }
 
     private fun <V> trimOldest(map: LinkedHashMap<String, V>, max: Int) {
@@ -172,9 +179,10 @@ class IslandEventBus {
                 compareByDescending<EmailEvent> { it.isVip }.thenByDescending { it.timestampMs }
             )
             val alerts = alertsMap.values.sortedByDescending { it.timestampMs }
-            val headline = computeHeadline(now, otp, chats.firstOrNull(), emails.firstOrNull(), alerts.firstOrNull())
+            val headline = computeHeadline(now, otp, chats.firstOrNull(), emails.maxByOrNull { it.timestampMs }, alerts.firstOrNull())
 
             _state.value = IslandState(
+                priority = priority,
                 headline = headline,
                 activeCall = activeCall,
                 activeAlarm = activeAlarm,
@@ -211,22 +219,25 @@ class IslandEventBus {
         activeCall?.let { return IslandHeadline.Call(it) }
         activeAlarm?.let { return IslandHeadline.Alarm(it) }
         if (otp != null) return IslandHeadline.Otp(otp)
-        activeNav?.let { return IslandHeadline.Nav(it) }
-        if (device.lastChargeBurstMs > 0 && nowMs - device.lastChargeBurstMs < CHARGE_BURST_MS) {
-            return IslandHeadline.Charging(device.batteryPercent)
+        for (activity in priority.activities) {
+            when (activity) {
+                IslandActivity.CHAT -> topChat?.takeIf { nowMs - it.timestampMs < CHAT_PEEK_MS }?.let { return IslandHeadline.Chat(it) }
+                IslandActivity.EMAIL -> topEmail?.takeIf { nowMs - it.timestampMs < EMAIL_PEEK_MS }?.let { return IslandHeadline.Email(it) }
+                IslandActivity.GENERAL -> topAlert?.takeIf { nowMs - it.timestampMs < ALERT_PEEK_MS }?.let { return IslandHeadline.General(it) }
+                IslandActivity.NAVIGATION -> activeNav?.let { return IslandHeadline.Nav(it) }
+                IslandActivity.PROGRESS -> activeProgress?.let { return IslandHeadline.Progress(it) }
+                IslandActivity.FOCUS_TIMER -> if (timer.isRunning) return IslandHeadline.Focus(timer)
+                IslandActivity.MEDIA -> media?.takeIf { it.isPlaying }?.let { return IslandHeadline.Media(it) }
+                IslandActivity.CALENDAR_UPCOMING -> upcomingBlock?.let { return IslandHeadline.UpcomingEvent(it.first, it.second) }
+                IslandActivity.WATER -> if (waterDue) return IslandHeadline.WaterDue
+                IslandActivity.DEVICE_ALERT -> {
+                    if (device.lastChargeBurstMs > 0 && nowMs - device.lastChargeBurstMs < CHARGE_BURST_MS)
+                        return IslandHeadline.Charging(device.batteryPercent)
+                    if (device.bluetoothBannerText != null && nowMs < device.bluetoothBannerUntilMs)
+                        return IslandHeadline.Bluetooth(device.bluetoothBannerText!!)
+                }
+            }
         }
-        if (device.bluetoothBannerText != null && nowMs < device.bluetoothBannerUntilMs) {
-            return IslandHeadline.Bluetooth(device.bluetoothBannerText!!)
-        }
-        activeProgress?.let { return IslandHeadline.Progress(it) }
-        // Brief notification peeks — automatically return to what's actively running!
-        topChat?.takeIf { nowMs - it.timestampMs < CHAT_PEEK_MS }?.let { return IslandHeadline.Chat(it) }
-        topEmail?.takeIf { nowMs - it.timestampMs < EMAIL_PEEK_MS }?.let { return IslandHeadline.Email(it) }
-        topAlert?.takeIf { nowMs - it.timestampMs < ALERT_PEEK_MS }?.let { return IslandHeadline.General(it) }
-        if (timer.isRunning) return IslandHeadline.Focus(timer)
-        media?.takeIf { it.isPlaying }?.let { return IslandHeadline.Media(it) }
-        upcomingBlock?.let { return IslandHeadline.UpcomingEvent(it.first, it.second) }
-        if (waterDue) return IslandHeadline.WaterDue
         // Steady active charging always returns cleanly after transient peeks finish!
         if (device.isCharging) return IslandHeadline.Charging(device.batteryPercent)
         media?.let { return IslandHeadline.Media(it) }

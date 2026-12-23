@@ -1,5 +1,12 @@
 package com.bloop.app.ui.studio
 
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.bloop.core.data.ChimeTone
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -22,6 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import com.bloop.overlay.LiquidPillRenderer
+import com.bloop.core.data.WaterPalette
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,8 +75,28 @@ fun StudioScreen(
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
+    fun previewTone() {
+        hub.soundAndHaptics.previewNotifChime().message?.let {
+            android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val tonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val uri = result.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            if (uri != null) {
+                if (RingtoneManager.isDefault(uri) || (uri.scheme == "content" && uri.authority == "media")) {
+                    hub.repository.store.update {
+                        it.copy(notificationTone = ChimeTone.PHONE,
+                            phoneNotificationUri = if (RingtoneManager.isDefault(uri)) null else uri.toString())
+                    }
+                    previewTone()
+                } else Toast.makeText(ctx, "Choose a tone from Android’s sound library", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val pal = BloopTheme.palette
-    var category by remember { mutableIntStateOf(0) } // 0=Look, 1=Mind, 2=Island, 3=Safety
+    var category by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var previewState by remember { mutableStateOf(MascotState.IDLE_BREATHE) }
     var swapPop by remember { mutableStateOf(false) }
     val popScale by animateFloatAsState(
@@ -85,7 +118,7 @@ fun StudioScreen(
 
     // Turn alignment guide off cleanly whenever user leaves the Island tab or closes Studio
     LaunchedEffect(category) {
-        if (category != 2 && guideOn) hub.setCalibrationGuide(false)
+        if (category != 1 && guideOn) hub.setCalibrationGuide(false)
     }
     DisposableEffect(Unit) {
         onDispose { hub.setCalibrationGuide(false) }
@@ -94,22 +127,22 @@ fun StudioScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp)
-            .padding(top = 12.dp, bottom = 108.dp)
+            .padding(top = 12.dp)
     ) {
         Text("Studio", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = pal.inkPrimary)
-        Text("Wardrobe, all 28 animations, personality, camera fit & safety.", fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
+        Text(listOf("Coats, hats, personality and movements", "Liquid flow, camera fit and motion", "Notification tones, volume and haptics", "Theme, weather, battery and backups")[category], fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
         Spacer(Modifier.height(14.dp))
 
         BloopCategoryBar(
-            labels = listOf("Look", "Mind", "Island", "Safety"),
+            labels = listOf("Pet", "Island", "Sound", "More"),
             selectedIndex = category,
             onSelect = { category = it }
         )
         Spacer(Modifier.height(14.dp))
 
         AnimatedContent(
+            modifier = Modifier.weight(1f),
             targetState = category,
             transitionSpec = {
                 val dir = if (targetState >= initialState) 1 else -1
@@ -118,7 +151,8 @@ fun StudioScreen(
             },
             label = "studioCategory"
         ) { cat ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 116.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (cat) {
                     0 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
@@ -175,9 +209,6 @@ fun StudioScreen(
                                 }
                             }
                         }
-                    }
-
-                    1 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
                             Text("Personality", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = pal.inkPrimary)
                             Text(settings.personality.tagline, fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkMuted)
@@ -189,71 +220,57 @@ fun StudioScreen(
                                     }
                                 }
                             }
-                        }
-                        CozyCard(Modifier.staggeredReveal(1, cat)) {
-                            Text("Theme & Sky", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
-                            Spacer(Modifier.height(6.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ThemeMode.entries.forEach { t ->
-                                    BloopPillChip(t.label, settings.themeMode == t) {
-                                        hub.repository.store.update { it.copy(themeMode = t) }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text("Weather", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
-                            Spacer(Modifier.height(6.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                WeatherMode.entries.forEach { wm ->
-                                    BloopPillChip(wm.label, settings.weather.mode == wm) {
-                                        hub.repository.store.update { it.copy(weather = it.weather.copy(mode = wm)) }
-                                        hub.refreshContext(forceWeather = true)
-                                    }
-                                }
-                            }
-                            if (settings.weather.mode == WeatherMode.MANUAL_CITY) {
-                                Spacer(Modifier.height(10.dp))
-                                Text("City Preset", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
-                                Spacer(Modifier.height(6.dp))
-                                val cityPresets = remember {
-                                    listOf(
-                                        Triple("Delhi", 28.6139, 77.2090),
-                                        Triple("Mumbai", 19.0760, 72.8777),
-                                        Triple("Bengaluru", 12.9716, 77.5946),
-                                        Triple("Kolkata", 22.5726, 88.3639),
-                                        Triple("Hyderabad", 17.3850, 78.4867),
-                                        Triple("London", 51.5072, -0.1276),
-                                        Triple("New York", 40.7128, -74.0060),
-                                        Triple("Tokyo", 35.6762, 139.6503)
-                                    )
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    cityPresets.forEach { (city, lat, lon) ->
-                                        BloopPillChip(city, settings.weather.cityName.equals(city, ignoreCase = true)) {
-                                            hub.repository.store.update {
-                                                it.copy(weather = it.weather.copy(cityName = city, latitude = lat, longitude = lon))
-                                            }
-                                            hub.refreshContext(forceWeather = true)
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text("Season tree override", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
-                            Spacer(Modifier.height(6.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(null to "Auto", "SPRING" to "Spring", "SUMMER" to "Summer", "AUTUMN" to "Autumn", "WINTER" to "Winter").forEach { (id, lbl) ->
-                                    BloopPillChip(lbl, settings.weather.seasonOverride == id) {
-                                        hub.repository.store.update { it.copy(weather = it.weather.copy(seasonOverride = id)) }
-                                        hub.refreshContext()
-                                    }
-                                }
+                            ToggleRow("Summoned Bloop roams edges", settings.petAutoRoam) { v ->
+                                hub.repository.store.update { it.copy(petAutoRoam = v) }
                             }
                         }
                     }
 
-                    2 -> {
+                    1 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
+                            ToggleRow("Liquid flow", settings.liquidFlowEnabled) { v ->
+                                hub.repository.store.update { it.copy(liquidFlowEnabled = v) }
+                            }
+                            if (settings.liquidFlowEnabled) {
+                                var music by remember { mutableStateOf(false) }
+                                LiquidPreview(settings, music)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    WaterPalette.entries.forEach { tone ->
+                                        val chosen = settings.waterPalette == tone
+                                        Box(Modifier.size(44.dp).semantics { contentDescription = tone.label }
+                                            .bounceClick {
+                                                hub.repository.store.update { it.copy(waterPalette = tone) }
+                                            }.border(if (chosen) 2.dp else 0.dp, if (chosen) pal.inkPrimary else Color.Transparent, CircleShape)
+                                            .padding(5.dp)
+                                            .background(Brush.verticalGradient(listOf(Color(tone.crest), Color(tone.middle), Color(tone.deep))), CircleShape))
+                                    }
+                                }
+                                PrecisionSlider("${settings.waterPalette.label} · Fill", settings.waterLevel.toFloat(),
+                                    30f..80f, 5f, "${settings.waterLevel}%") { level ->
+                                    hub.repository.store.update { it.copy(waterLevel = level.toInt()) }
+                                }
+                                ToggleRow("React to music, focus and alerts", settings.reactiveWater) { on ->
+                                    hub.repository.store.update { it.copy(reactiveWater = on) }
+                                    if (!on) music = false
+                                }
+                                if (settings.reactiveWater) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        BloopPillChip("Resting", !music, Modifier.weight(1f)) { music = false }
+                                        BloopPillChip("Music preview", music, Modifier.weight(1f)) { music = true }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text("Music adds colour from album art. Focus calms the waves. Battery saver and reduced motion pause them.",
+                                    fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
+                            }
+                            ToggleRow("Auto-hide in landscape fullscreen", settings.autoHideInFullscreen) { v ->
+                                hub.repository.store.update { it.copy(autoHideInFullscreen = v) }
+                            }
+                            ToggleRow("Reduced motion", settings.reducedMotion) { v ->
+                                hub.repository.store.update { it.copy(reducedMotion = v) }
+                            }
+                        }
+                        CozyCard(Modifier.staggeredReveal(1, cat)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Camera Fit Studio", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = pal.inkPrimary)
                                 BloopPillChip("Auto Detect", true, accentColor = pal.mint) {
@@ -364,35 +381,127 @@ fun StudioScreen(
                         }
                     }
 
-                    else -> {
+                    2 -> {
                         CozyCard(Modifier.staggeredReveal(0, cat)) {
-                            Text("Sensory & Motion", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
-                            ToggleRow("Auto-hide in landscape fullscreen", settings.autoHideInFullscreen) { v ->
-                                hub.repository.store.update { it.copy(autoHideInFullscreen = v) }
-                            }
-                            ToggleRow("Reduced motion (calm transitions)", settings.reducedMotion) { v ->
-                                hub.repository.store.update { it.copy(reducedMotion = v) }
-                            }
+                            Text("Notification sound", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
                             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Notification chime (pixel pop)", modifier = Modifier.weight(1f), fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary)
-                                BloopPillChip("Test", false) { hub.soundAndHaptics.previewNotifChime() }
+                                Text("Notification chime", modifier = Modifier.weight(1f), fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary)
+                                BloopPillChip("Test", false) { previewTone() }
                                 Spacer(Modifier.width(6.dp))
                                 Switch(checked = settings.notificationSoundsEnabled, onCheckedChange = { v ->
                                     hub.repository.store.update { it.copy(notificationSoundsEnabled = v) }
                                 })
                             }
-                            ToggleRow("Cozy sound effects (optional)", settings.soundsEnabled) { v ->
-                                hub.repository.store.update { it.copy(soundsEnabled = v) }
-                            }
-                            ToggleRow("Vibration / haptics (optional)", settings.hapticsEnabled) { v ->
-                                hub.repository.store.update { it.copy(hapticsEnabled = v) }
-                            }
-                            ToggleRow("Summoned Bloop roams edges", settings.petAutoRoam) { v ->
-                                hub.repository.store.update { it.copy(petAutoRoam = v) }
+                            if (settings.notificationSoundsEnabled) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ChimeTone.entries.filter { it != ChimeTone.PHONE }.forEach { tone ->
+                                        BloopPillChip(tone.label, settings.notificationTone == tone, Modifier.weight(1f)) {
+                                            hub.repository.store.update { it.copy(notificationTone = tone) }
+                                            previewTone()
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val phone = settings.notificationTone == ChimeTone.PHONE
+                                    BloopPillChip("Phone default", phone && settings.phoneNotificationUri == null, Modifier.weight(1f)) {
+                                        hub.repository.store.update { it.copy(notificationTone = ChimeTone.PHONE, phoneNotificationUri = null) }
+                                        previewTone()
+                                    }
+                                    BloopPillChip("Choose tone ›", phone && settings.phoneNotificationUri != null, Modifier.weight(1f)) {
+                                        val picker = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                                                settings.phoneNotificationUri?.let(Uri::parse) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+                                        }
+                                        runCatching { tonePicker.launch(picker) }.onFailure {
+                                            Toast.makeText(ctx, "Sound picker unavailable. Try Phone default.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                                val volume = settings.notificationVolume.coerceIn(10, 100)
+                                PrecisionSlider("Chime volume", volume.toFloat(), 10f..100f, 5f, "$volume%") {
+                                    level -> hub.repository.store.update { it.copy(notificationVolume = level.toInt()) }
+                                }
+                                Text("Bloop skips its chime when Android already plays a sound. Android handles locked alerts.",
+                                    fontFamily = MontserratFontFamily, fontSize = 11.sp, color = pal.inkMuted)
                             }
                         }
                         CozyCard(Modifier.staggeredReveal(1, cat)) {
-                            Text("Keep Alive ($oemTitle)", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
+                            Text("Touch feedback", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
+                            ToggleRow("Button sounds", settings.soundsEnabled) { v ->
+                                hub.repository.store.update { it.copy(soundsEnabled = v) }
+                            }
+                            ToggleRow("Haptic feedback", settings.hapticsEnabled) { v ->
+                                hub.repository.store.update { it.copy(hapticsEnabled = v) }
+                            }
+                        }
+                    }
+                    else -> {
+                        CozyCard(Modifier.staggeredReveal(1, cat)) {
+                            Text("Theme & Sky", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ThemeMode.entries.forEach { t ->
+                                    BloopPillChip(t.label, settings.themeMode == t) {
+                                        hub.repository.store.update { it.copy(themeMode = t) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text("Weather", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                WeatherMode.entries.forEach { wm ->
+                                    BloopPillChip(wm.label, settings.weather.mode == wm) {
+                                        hub.repository.store.update { it.copy(weather = it.weather.copy(mode = wm)) }
+                                        hub.refreshContext(forceWeather = true)
+                                    }
+                                }
+                            }
+                            if (settings.weather.mode == WeatherMode.MANUAL_CITY) {
+                                Spacer(Modifier.height(10.dp))
+                                Text("City Preset", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
+                                Spacer(Modifier.height(6.dp))
+                                val cityPresets = remember {
+                                    listOf(
+                                        Triple("Delhi", 28.6139, 77.2090),
+                                        Triple("Mumbai", 19.0760, 72.8777),
+                                        Triple("Bengaluru", 12.9716, 77.5946),
+                                        Triple("Kolkata", 22.5726, 88.3639),
+                                        Triple("Hyderabad", 17.3850, 78.4867),
+                                        Triple("London", 51.5072, -0.1276),
+                                        Triple("New York", 40.7128, -74.0060),
+                                        Triple("Tokyo", 35.6762, 139.6503)
+                                    )
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    cityPresets.forEach { (city, lat, lon) ->
+                                        BloopPillChip(city, settings.weather.cityName.equals(city, ignoreCase = true)) {
+                                            hub.repository.store.update {
+                                                it.copy(weather = it.weather.copy(cityName = city, latitude = lat, longitude = lon))
+                                            }
+                                            hub.refreshContext(forceWeather = true)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text("Season tree override", fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(null to "Auto", "SPRING" to "Spring", "SUMMER" to "Summer", "AUTUMN" to "Autumn", "WINTER" to "Winter").forEach { (id, lbl) ->
+                                    BloopPillChip(lbl, settings.weather.seasonOverride == id) {
+                                        hub.repository.store.update { it.copy(weather = it.weather.copy(seasonOverride = id)) }
+                                        hub.refreshContext()
+                                    }
+                                }
+                            }
+                        }
+                        CozyCard(Modifier.staggeredReveal(1, cat)) {
+                            Text("Background access · $oemTitle", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
                             Text(oemBody, fontFamily = MontserratFontFamily, fontSize = 11.5.sp, color = pal.inkMuted)
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -400,7 +509,7 @@ fun StudioScreen(
                                 BloopPillChip("Battery", false, Modifier.weight(1f)) { PermissionHelper.openBatteryOptimizationSettings(ctx) }
                             }
                             Spacer(Modifier.height(14.dp))
-                            Text("Local JSON Backup", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
+                            Text("Backup & restore", fontFamily = FredokaFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = pal.inkPrimary)
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 BloopPillChip("Export", true, Modifier.weight(1f), onClick = onExportBackup)
@@ -466,5 +575,29 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f), fontFamily = MontserratFontFamily, fontSize = 12.sp, color = pal.inkPrimary)
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun LiquidPreview(settings: BloopSettings, music: Boolean) {
+    val renderer = remember { LiquidPillRenderer() }
+    val bounds = remember { android.graphics.RectF() }
+    val ctx = LocalContext.current
+    val power = remember(ctx) { ctx.getSystemService(android.os.PowerManager::class.java) }
+    var frame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(settings.reducedMotion) {
+        if (!settings.reducedMotion) while (true) {
+            withFrameNanos { frame = it }
+            delay(if (power?.isPowerSaveMode == true) 1000L else 18L)
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(74.dp), contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.Canvas(Modifier.width(204.dp).height(46.dp)) {
+            bounds.set(0f, 0f, size.width, size.height)
+            renderer.drawPill(drawContext.canvas.nativeCanvas, bounds, size.height / 2f, 0f, density,
+                settings, powerSave = power?.isPowerSaveMode == true, previewMusic = music,
+                now = if (frame == 0L) android.os.SystemClock.uptimeMillis() else frame / 1_000_000L)
+            drawCircle(Color.Black, 8.dp.toPx())
+        }
     }
 }

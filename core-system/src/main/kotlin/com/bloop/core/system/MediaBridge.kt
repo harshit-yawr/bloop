@@ -166,11 +166,14 @@ class MediaBridge(
     private fun extractAccentColor(bmp: Bitmap): Int = runCatching {
         val w = bmp.width
         val h = bmp.height
+        val hsv = FloatArray(3)
+        var bestScore = -1f
+        var bestColor = BloopColors.NIGHT_ACCENT_VIOLET
         var rSum = 0L
         var gSum = 0L
         var bSum = 0L
         var count = 0L
-        val step = (minOf(w, h) / 8).coerceAtLeast(1)
+        val step = (minOf(w, h) / 10).coerceAtLeast(1)
         var y = 0
         while (y < h) {
             var x = 0
@@ -180,19 +183,35 @@ class MediaBridge(
                 val g = (p ushr 8) and 0xFF
                 val b = p and 0xFF
                 val lum = r + g + b
-                if (lum in 90..660) {
+                if (lum in 90..690) {
                     rSum += r; gSum += g; bSum += b; count++
+                    android.graphics.Color.colorToHSV(p, hsv)
+                    val sat = hsv[1]
+                    val valB = hsv[2]
+                    if (sat >= 0.22f && valB in 0.24f..0.96f) {
+                        val valWeight = 1f - kotlin.math.abs(valB - 0.68f)
+                        val score = sat * 1.45f + valWeight * 0.55f
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestColor = p
+                        }
+                    }
                 }
                 x += step
             }
             y += step
         }
-        if (count == 0L) BloopColors.NIGHT_ACCENT_VIOLET
-        else {
-            val r = (rSum / count).toInt().coerceIn(50, 235)
-            val g = (gSum / count).toInt().coerceIn(50, 235)
-            val b = (bSum / count).toInt().coerceIn(50, 235)
-            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        val picked = when {
+            bestScore >= 0f -> bestColor
+            count > 0L -> (0xFF shl 24) or
+                (((rSum / count).toInt().coerceIn(60, 235)) shl 16) or
+                (((gSum / count).toInt().coerceIn(60, 235)) shl 8) or
+                ((bSum / count).toInt().coerceIn(60, 235))
+            else -> BloopColors.NIGHT_ACCENT_VIOLET
         }
+        android.graphics.Color.colorToHSV(picked, hsv)
+        hsv[1] = hsv[1].coerceAtLeast(0.42f).coerceAtMost(0.90f)
+        hsv[2] = hsv[2].coerceIn(0.62f, 0.94f)
+        android.graphics.Color.HSVToColor(hsv)
     }.getOrDefault(BloopColors.NIGHT_ACCENT_VIOLET)
 }

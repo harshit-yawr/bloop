@@ -12,6 +12,7 @@ class BloopApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         hub = BloopSystemRegistry.ensureInitialized(this)
+        if (packageName == "com.bloop.app") BannerGuardClient(this, hub).start()
     }
 
     override fun onTrimMemory(level: Int) {

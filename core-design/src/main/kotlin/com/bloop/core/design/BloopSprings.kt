@@ -32,5 +32,5 @@ object BloopSprings {
     const val REDUCED_MOTION_DURATION_MS = 110L
 
     fun makeSpring(stiffness: Float, damping: Float): SpringForce =
-        SpringForce().setStiffness(stiffness).setDampingRatio(damping)
+        SpringForce(0f).setStiffness(stiffness).setDampingRatio(damping)
 }

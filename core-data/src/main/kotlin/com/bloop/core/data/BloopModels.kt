@@ -3,6 +3,41 @@ package com.bloop.core.data
 import kotlinx.serialization.Serializable
 
 @Serializable
+enum class WaterPalette(val label: String, val crest: Int, val middle: Int, val deep: Int) {
+    TIDE("Tide", 0xFF64FFE1.toInt(), 0xFF128EF2.toInt(), 0xFF311273.toInt()),
+    JADE("Jade", 0xFFB4FC88.toInt(), 0xFF0AC49F.toInt(), 0xFF063361.toInt()),
+    IRIS("Iris", 0xFFF795FF.toInt(), 0xFFAC38BA.toInt(), 0xFF351567.toInt()),
+    CORAL("Coral", 0xFFFF9978.toInt(), 0xFFF03469.toInt(), 0xFF501777.toInt()),
+    HONEY("Honey", 0xFFFFE769.toInt(), 0xFFFF8C08.toInt(), 0xFFAC2705.toInt()),
+    DUSK("Dusk", 0xFF8CEBFF.toInt(), 0xFF7179E9.toInt(), 0xFF3A165E.toInt())
+}
+
+@Serializable
+enum class ChimeTone(val label: String) {
+    PIXEL("Pixel"), DROP("Drop"), STAR("Star"), PHONE("Phone")
+}
+
+@Serializable
+enum class IslandActivity(val label: String) {
+    CHAT("Messages"), NAVIGATION("Navigation"), EMAIL("Mail"), GENERAL("Other alerts"),
+    FOCUS_TIMER("Focus"), MEDIA("Music"), PROGRESS("Downloads"),
+    CALENDAR_UPCOMING("Calendar"), DEVICE_ALERT("Charging & Bluetooth"), WATER("Water")
+}
+
+@Serializable
+data class PriorityRules(
+    val activities: List<IslandActivity> = IslandActivity.entries,
+    val apps: List<String> = emptyList()
+) {
+    fun normalized() = copy(
+        activities = (activities + IslandActivity.entries).distinct(),
+        apps = apps.filter { it.isNotBlank() }.distinct().take(6)
+    )
+
+    fun appRank(pkg: String): Int = apps.indexOf(pkg).let { if (it < 0) apps.size else it }
+}
+
+@Serializable
 enum class DeckPage(val label: String) {
     NOW("Now"),
     MEDIA("Media"),
@@ -143,6 +178,10 @@ data class BloopSettings(
     val preferAccessibilityOverlay: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.NIGHT,
     val cutout: CutoutConfig = CutoutConfig(),
+    val liquidFlowEnabled: Boolean = true,
+    val waterPalette: WaterPalette = WaterPalette.TIDE,
+    val waterLevel: Int = 58,
+    val reactiveWater: Boolean = true,
     val enabledPages: List<DeckPage> = DeckPage.entries,
     val singleTapAction: TapGestureAction = TapGestureAction.EXPAND_DECK,
     val doubleTapAction: TapGestureAction = TapGestureAction.SUMMON_BLOOP,
@@ -152,6 +191,9 @@ data class BloopSettings(
     val reducedMotion: Boolean = false,
     val soundsEnabled: Boolean = false,
     val notificationSoundsEnabled: Boolean = true,
+    val notificationTone: ChimeTone = ChimeTone.PIXEL,
+    val notificationVolume: Int = 100,
+    val phoneNotificationUri: String? = null,
     val hapticsEnabled: Boolean = false,
     val sensoryV2Migrated: Boolean = true,
     val oledV3Migrated: Boolean = true,
@@ -165,12 +207,7 @@ data class BloopSettings(
     val pinnedAppPackages: List<String> = emptyList(),
     val quickReplies: List<String> = listOf("On my way!", "👍", "❤️", "In a bit"),
     val mutedPackages: Set<String> = emptySet(),
-    val priorityPackages: Set<String> = setOf(
-        "com.whatsapp",
-        "org.telegram.messenger",
-        "com.google.android.apps.messaging",
-        "com.google.android.gm"
-    ),
+    val priority: PriorityRules = PriorityRules(),
     val privacyBlocklistPackages: Set<String> = setOf(
         "com.google.android.apps.walletnfcrel",
         "com.phonepe.app",
@@ -187,7 +224,10 @@ data class BloopSettings(
     ),
     val otpCatcherEnabled: Boolean = true,
     val otpAutoClearSeconds: Int = 60,
-    val interceptSystemNotifications: Boolean = true,
+    // The old default cancelled Android's copy. Require an explicit opt-in under the safer policy.
+    @kotlinx.serialization.SerialName("hideAndroidCopyWhenUnlocked")
+    val interceptSystemNotifications: Boolean = false,
+    val keepAndroidByApp: Map<String, Boolean> = emptyMap(),
     val blockedKeywords: List<String> = emptyList(),
     val cancelBlockedSystemNotifications: Boolean = false,
     val showDeckBadge: Boolean = true,
@@ -269,3 +309,6 @@ data class BloopBackupBundle(
     val moodLogs: List<MoodRecord> = emptyList(),
     val quickNotes: List<QuickNoteRecord> = emptyList()
 )
+
+fun BloopSettings.keepsAndroidCopy(packageName: String): Boolean =
+    keepAndroidByApp[packageName] ?: !interceptSystemNotifications

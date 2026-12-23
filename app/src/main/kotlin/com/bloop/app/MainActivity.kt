@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
                             activeTab = activeTab,
                             onSelect = { activeTab = it },
                             cache = hub.spriteCache,
-                            deckBadgeCount = if (settings.showDeckBadge) state.chats.size + state.emails.size else 0,
+                            deckBadgeCount = if (settings.showDeckBadge) state.chats.size + state.emails.size + state.alerts.size else 0,
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }

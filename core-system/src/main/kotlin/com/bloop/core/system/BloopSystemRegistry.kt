@@ -11,6 +11,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Process-safe lazy registry so system services (NotificationListener, Accessibility, Overlay, Tile,
@@ -31,6 +33,7 @@ class BloopSystemHub(context: Context) {
     val mediaBridge = MediaBridge(appContext, eventBus)
     val timerEngine = FocusTimerEngine(repository, eventBus, soundAndHaptics, scope)
 
+    @Volatile var canDisplayNotifications: (() -> Boolean)? = null
     @Volatile var onScreenStateChanged: ((Boolean) -> Unit)? = null
     @Volatile var onSummonToggleRequested: (() -> Unit)? = null
     @Volatile var onOverlayRefreshRequested: (() -> Unit)? = null
@@ -52,6 +55,9 @@ class BloopSystemHub(context: Context) {
     }
 
     init {
+        scope.launch {
+            store.settings.map { it.priority }.distinctUntilChanged().collect { eventBus.setPriority(it) }
+        }
         deviceMonitor.start()
         refreshContext()
         startMinuteHousekeeper()

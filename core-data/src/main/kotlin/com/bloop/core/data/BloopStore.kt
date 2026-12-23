@@ -83,7 +83,7 @@ class BloopStore(context: Context) {
     }
 
     private fun sanitize(s: BloopSettings): BloopSettings {
-        val pages = s.enabledPages.distinct().ifEmpty { listOf(DeckPage.NOW, DeckPage.DAY) }
+        val pages = (listOf(DeckPage.NOW) + s.enabledPages).distinct()
         val presets = s.focus.presets.filter { it in 1..240 }.distinct().sorted().ifEmpty { listOf(15, 25, 45, 60) }
         // One-time silent upgrade to pure OLED black, compact camera-hugging pill, and silent/no-vibrate defaults
         val migratedSounds = if (!s.oledV3Migrated) false else s.soundsEnabled
@@ -102,6 +102,8 @@ class BloopStore(context: Context) {
         } else s.cutout
         return s.copy(
             enabledPages = pages,
+            priority = s.priority.normalized(),
+            waterLevel = s.waterLevel.coerceIn(30, 80),
             themeMode = migratedTheme,
             soundsEnabled = migratedSounds,
             hapticsEnabled = migratedHaptics,

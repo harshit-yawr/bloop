@@ -171,13 +171,12 @@ class MascotNotifBubbleView(
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                 val dx = ev.rawX - dragStartX
                 val key = currentItem?.key
-                if (draggingHorizontal && kotlin.math.abs(dx) > 68f * dp && key != null) {
+                if (ev.actionMasked == android.view.MotionEvent.ACTION_UP && draggingHorizontal && kotlin.math.abs(dx) > 68f * dp && key != null) {
                     val exitX = if (dx > 0) 320f * dp else -320f * dp
                     animate().translationX(exitX).alpha(0f).setDuration(160L).withEndAction {
                         expanded = false
                         translationX = 0f
                         alpha = 1f
-                        BloopNotificationListener.clearAfterAction(key)
                         onCloseBubbleOnly(key)
                     }.start()
                 } else {
@@ -374,7 +373,10 @@ class MascotNotifBubbleView(
             }
             actionRow.addView(makeChip("Open", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
                 expanded = false
-                BloopNotificationListener.sendPendingIntent(context, pi)
+                if (!BloopNotificationListener.sendPendingIntent(context, pi)) {
+                    Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                    return@makeChip
+                }
                 BloopNotificationListener.clearAfterAction(item.key)
                 onDismissBubble(item.key)
             })
@@ -388,7 +390,10 @@ class MascotNotifBubbleView(
                 if (c.replyAction != null) {
                     hub.repository.store.current.quickReplies.firstOrNull()?.takeIf { it.isNotBlank() }?.let { chip ->
                         actionRow.addView(makeChip(chip, 0x22FFFFFF, Color.WHITE) {
-                            BloopNotificationListener.sendInlineReply(context, c.replyAction, chip)
+                            if (!BloopNotificationListener.sendInlineReply(context, c.replyAction, chip)) {
+                                Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                                return@makeChip
+                            }
                             BloopNotificationListener.clearAfterAction(c.key)
                             Toast.makeText(context, "Sent: $chip", Toast.LENGTH_SHORT).show()
                             onDismissBubble(c.key)
@@ -404,12 +409,18 @@ class MascotNotifBubbleView(
                 }
                 c.markReadAction?.let { mr ->
                     actionRow.addView(makeChip("Read", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.28f), BloopColors.FOCUS_MINT_BRIGHT) {
-                        BloopNotificationListener.sendAction(context, mr)
+                        if (!BloopNotificationListener.sendAction(context, mr)) {
+                            Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                            return@makeChip
+                        }
                         BloopNotificationListener.clearAfterAction(c.key)
                         onDismissBubble(c.key)
                     })
                 } ?: actionRow.addView(makeChip("Open", 0x26FFFFFF, Color.WHITE) {
-                    BloopNotificationListener.sendPendingIntent(context, c.contentIntent)
+                    if (!BloopNotificationListener.sendPendingIntent(context, c.contentIntent)) {
+                        Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                        return@makeChip
+                    }
                     BloopNotificationListener.clearAfterAction(c.key)
                     onDismissBubble(c.key)
                 })
@@ -418,27 +429,39 @@ class MascotNotifBubbleView(
                 val m = item.event
                 m.archiveAction?.let { ar ->
                     actionRow.addView(makeChip("Archive", 0x24FFFFFF, Color.WHITE) {
-                        BloopNotificationListener.sendAction(context, ar)
+                        if (!BloopNotificationListener.sendAction(context, ar)) {
+                            Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                            return@makeChip
+                        }
                         BloopNotificationListener.clearAfterAction(m.key)
                         onDismissBubble(m.key)
                     }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = (5 * dp).toInt() })
                 }
                 m.markReadAction?.let { mr ->
                     actionRow.addView(makeChip("Read", BloopColors.withAlpha(BloopColors.FOCUS_MINT, 0.28f), BloopColors.FOCUS_MINT_BRIGHT) {
-                        BloopNotificationListener.sendAction(context, mr)
+                        if (!BloopNotificationListener.sendAction(context, mr)) {
+                            Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                            return@makeChip
+                        }
                         BloopNotificationListener.clearAfterAction(m.key)
                         onDismissBubble(m.key)
                     }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = (5 * dp).toInt() })
                 }
                 m.deleteAction?.let { del ->
                     actionRow.addView(makeChip("Delete", BloopColors.withAlpha(BloopColors.ALERT_CORAL, 0.34f), Color.WHITE) {
-                        BloopNotificationListener.sendAction(context, del)
+                        if (!BloopNotificationListener.sendAction(context, del)) {
+                            Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                            return@makeChip
+                        }
                         BloopNotificationListener.clearAfterAction(m.key)
                         onDismissBubble(m.key)
                     }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = (5 * dp).toInt() })
                 }
                 actionRow.addView(makeChip("Open", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
-                    BloopNotificationListener.sendPendingIntent(context, m.contentIntent)
+                    if (!BloopNotificationListener.sendPendingIntent(context, m.contentIntent)) {
+                        Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                        return@makeChip
+                    }
                     BloopNotificationListener.clearAfterAction(m.key)
                     onDismissBubble(m.key)
                 })
@@ -483,7 +506,10 @@ class MascotNotifBubbleView(
                 }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = (6 * dp).toInt() })
                 actionRow.addView(makeChip("Open", BloopColors.DAY_ACCENT_VIOLET, Color.WHITE) {
                     expanded = false
-                    BloopNotificationListener.sendPendingIntent(context, item.event.contentIntent)
+                    if (!BloopNotificationListener.sendPendingIntent(context, item.event.contentIntent)) {
+                        Toast.makeText(context, "Action unavailable. Notification kept.", Toast.LENGTH_SHORT).show()
+                        return@makeChip
+                    }
                     BloopNotificationListener.clearAfterAction(item.key)
                     onDismissBubble(item.key)
                 })

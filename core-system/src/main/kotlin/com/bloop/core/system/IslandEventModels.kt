@@ -8,21 +8,8 @@ import com.bloop.core.design.SkyPhase
 import com.bloop.core.design.Season
 import com.bloop.core.design.WeatherCondition
 
-enum class EventPriority(val weight: Int) {
-    CALL(100),
-    ALARM(95),
-    OTP(90),
-    NAVIGATION(80),
-    PROGRESS(70),
-    CHAT(60),
-    CALENDAR_UPCOMING(55),
-    FOCUS_TIMER(50),
-    EMAIL(45),
-    DEVICE_ALERT(40),
-    WATER(35),
-    MEDIA(30),
-    GENERAL(20)
-}
+import com.bloop.core.data.IslandActivity
+import com.bloop.core.data.PriorityRules
 
 data class NotificationActionRef(
     val label: String,
@@ -256,7 +243,11 @@ sealed interface IslandHeadline {
     data class General(val event: GenericAlertEvent) : IslandHeadline
 }
 
+/** The phone owns alerts on the lock screen. Bloop only mirrors them after unlock. */
+val DeviceStatus.canPreviewNotifications: Boolean get() = isScreenOn && !isLocked
+
 data class IslandState(
+    val priority: PriorityRules = PriorityRules(),
     val headline: IslandHeadline = IslandHeadline.Idle,
     val activeCall: CallEvent? = null,
     val activeAlarm: AlarmEvent? = null,
@@ -280,3 +271,48 @@ data class IslandState(
     val lastWaterSipUntilMs: Long = 0L,
     val lastPeekBannerUntilMs: Long = 0L
 )
+
+/** A view of existing notification keys. Opening Now never changes the source lists. */
+data class NowItem(val alert: GenericAlertEvent, val activity: IslandActivity) {
+    val kind get() = when (activity) {
+        IslandActivity.CHAT -> "CHAT"
+        IslandActivity.EMAIL -> "MAIL"
+        else -> "ALERT"
+    }
+}
+
+fun IslandState.nowItems(): List<NowItem> = buildList {
+    chats.forEach { chat ->
+        add(NowItem(GenericAlertEvent(
+            chat.key, chat.packageName, chat.appLabel, chat.title, chat.latestText,
+            chat.timestampMs, chat.contentIntent, isLockedContent = chat.isLockedContent
+        ), IslandActivity.CHAT))
+    }
+    emails.forEach { mail ->
+        add(NowItem(GenericAlertEvent(
+            mail.key, mail.packageName, "Mail", mail.sender, mail.subject,
+            mail.timestampMs, mail.contentIntent, isLockedContent = mail.isLockedContent
+        ), IslandActivity.EMAIL))
+    }
+    alerts.forEach { add(NowItem(it, IslandActivity.GENERAL)) }
+}.sortedWith(compareBy<NowItem> { priority.appRank(it.alert.packageName) }
+    .thenBy { priority.activities.indexOf(it.activity) }
+    .thenByDescending { it.alert.timestampMs }).distinctBy { it.alert.key }
+
+/** Banner delivery is independent of the persistent status (navigation, focus, downloads). */
+fun IslandState.freshPreview(now: Long, seen: Map<String, Long>): IslandHeadline? {
+    if (activeCall != null || activeAlarm != null) return null
+    fun fresh(key: String, time: Long) =
+        now - time in -1000L..15000L && time > (seen[key] ?: Long.MIN_VALUE)
+    activeOtp?.takeIf { it.expiresAtMs > now && fresh(it.key, it.detectedAtMs) }
+        ?.let { return IslandHeadline.Otp(it) }
+    if (chats.none { fresh(it.key, it.timestampMs) } && emails.none { fresh(it.key, it.timestampMs) } &&
+        alerts.none { fresh(it.key, it.timestampMs) }) return null
+    val item = nowItems().firstOrNull { fresh(it.alert.key, it.alert.timestampMs) } ?: return null
+    val key = item.alert.key
+    return when (item.kind) {
+        "CHAT" -> IslandHeadline.Chat(chats.first { it.key == key })
+        "MAIL" -> IslandHeadline.Email(emails.first { it.key == key })
+        else -> IslandHeadline.General(item.alert)
+    }
+}
