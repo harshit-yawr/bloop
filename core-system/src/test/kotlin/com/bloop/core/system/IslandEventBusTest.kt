@@ -117,6 +117,9 @@ class IslandEventBusTest {
 
         assertEquals(BloopDeepLinkCommand.Water, DeepLinkRouter.parse("bloop://water"))
         assertEquals(BloopDeepLinkCommand.Summon, DeepLinkRouter.parse("bloop://summon"))
+        assertEquals(BloopDeepLinkCommand.Power(null), DeepLinkRouter.parse("bloop://power"))
+        assertEquals(BloopDeepLinkCommand.Power(false), DeepLinkRouter.parse("bloop://power?on=false"))
+        assertEquals(BloopDeepLinkCommand.Power(true), DeepLinkRouter.parse("bloop://power?on=on"))
         assertEquals(null, DeepLinkRouter.parse("https://example.com/focus"))
         assertEquals(null, DeepLinkRouter.parse("bloop://note?text="))
     }

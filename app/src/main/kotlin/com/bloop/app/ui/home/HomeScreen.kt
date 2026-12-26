@@ -142,6 +142,76 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
 
+        // Prominent Master Bloop ON / OFF Power Bar
+        val powerOn = settings.islandEnabled
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredReveal(0)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (powerOn) pal.mint.copy(alpha = if (pal.isDark) 0.14f else 0.12f) else pal.surface)
+                .border(
+                    1.dp,
+                    if (powerOn) pal.mint.copy(alpha = 0.42f) else pal.border,
+                    RoundedCornerShape(20.dp)
+                )
+                .bounceClick(0.97f) {
+                    val next = !powerOn
+                    hub.repository.store.update { it.copy(islandEnabled = next) }
+                    if (next) {
+                        if (BloopAccessibilityService.instance == null && permissions.drawOverApps && !permissions.accessibilityOverlay) {
+                            com.bloop.overlay.OverlayForegroundService.start(ctx)
+                        }
+                    } else if (BloopAccessibilityService.instance == null) {
+                        com.bloop.overlay.OverlayForegroundService.stop(ctx)
+                    }
+                    com.bloop.app.BloopWidgetProvider.refreshAll(ctx)
+                }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(if (powerOn) pal.mint else pal.inkMuted.copy(alpha = 0.5f))
+                )
+                Column {
+                    Text(
+                        if (powerOn) "Bloop is ON" else "Bloop is OFF",
+                        fontFamily = FredokaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = if (powerOn) pal.inkPrimary else pal.inkMuted
+                    )
+                    Text(
+                        if (powerOn) "Tap switch to pause island & pet" else "Island & floating pet paused",
+                        fontFamily = MontserratFontFamily,
+                        fontSize = 10.5.sp,
+                        color = pal.inkMuted
+                    )
+                }
+            }
+            Switch(
+                checked = powerOn,
+                onCheckedChange = { enabled ->
+                    hub.repository.store.update { it.copy(islandEnabled = enabled) }
+                    if (enabled) {
+                        if (BloopAccessibilityService.instance == null && permissions.drawOverApps && !permissions.accessibilityOverlay) {
+                            com.bloop.overlay.OverlayForegroundService.start(ctx)
+                        }
+                    } else if (BloopAccessibilityService.instance == null) {
+                        com.bloop.overlay.OverlayForegroundService.stop(ctx)
+                    }
+                    com.bloop.app.BloopWidgetProvider.refreshAll(ctx)
+                }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
         if (a11yFallback && settings.islandEnabled) {
             Row(
                 modifier = Modifier
@@ -184,16 +254,35 @@ fun HomeScreen(
         BloopHeroButton(
             text = when {
                 !permissions.canShowIsland -> "Enable Overlay to Summon ›"
-                isSummoned && !settings.islandEnabled -> "Bring Bloop Home"
+                !settings.islandEnabled -> "Turn Bloop ON & Summon ›"
                 isSummoned -> "Send Bloop Back to Island"
                 else -> "Summon Bloop on Screen ›"
             },
-            startColor = if (isSummoned) Color(0xFF28B885) else pal.accentViolet,
-            endColor = if (isSummoned) Color(0xFF4CD6A5) else Color(0xFF8C63FF),
+            startColor = when {
+                !settings.islandEnabled -> pal.elevated
+                isSummoned -> Color(0xFF28B885)
+                else -> pal.accentViolet
+            },
+            endColor = when {
+                !settings.islandEnabled -> pal.surface
+                isSummoned -> Color(0xFF4CD6A5)
+                else -> Color(0xFF8C63FF)
+            },
+            textColor = if (!settings.islandEnabled) pal.inkPrimary else Color.White,
             modifier = Modifier.staggeredReveal(2),
             onClick = {
-                val fn = hub.onSummonToggleRequested
-                if (permissions.canShowIsland && fn != null) fn() else onOpenPermissions()
+                if (!permissions.canShowIsland) {
+                    onOpenPermissions()
+                    return@BloopHeroButton
+                }
+                if (!settings.islandEnabled) {
+                    hub.repository.store.update { it.copy(islandEnabled = true) }
+                    if (BloopAccessibilityService.instance == null && permissions.drawOverApps && !permissions.accessibilityOverlay) {
+                        com.bloop.overlay.OverlayForegroundService.start(ctx)
+                    }
+                    com.bloop.app.BloopWidgetProvider.refreshAll(ctx)
+                }
+                hub.onSummonToggleRequested?.invoke()
             }
         )
 

@@ -22,6 +22,7 @@ class SummonBloopTileService : TileService() {
             callback.invoke()
             syncTile()
         } else if (!PermissionHelper.isAccessibilityEnabled(applicationContext)) {
+            hub.repository.store.update { it.copy(islandEnabled = true) }
             OverlayForegroundService.start(applicationContext)
         } else {
             PermissionHelper.openAccessibilitySettings(applicationContext)

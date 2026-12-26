@@ -32,7 +32,12 @@ class BloopWidgetProvider : AppWidgetProvider() {
             ACTION_WATER -> hub.timerEngine.confirmWater()
             ACTION_FOCUS -> hub.timerEngine.start(hub.repository.store.current.focus.defaultMinutes.coerceIn(5, 120), "Focus")
             ACTION_RAIN -> hub.ambientEngine.toggle(AmbientSoundMode.RAIN)
-            ACTION_SUMMON -> hub.onSummonToggleRequested?.invoke()
+            ACTION_SUMMON -> {
+                if (!hub.repository.store.current.islandEnabled) {
+                    hub.repository.store.update { it.copy(islandEnabled = true) }
+                }
+                hub.onSummonToggleRequested?.invoke()
+            }
         }
         refreshAll(context)
     }

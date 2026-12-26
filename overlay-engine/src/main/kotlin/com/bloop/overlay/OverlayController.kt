@@ -56,6 +56,9 @@ class OverlayController(
             }
         }
         hub.onSummonToggleRequested = {
+            if (!hub.repository.store.current.islandEnabled) {
+                hub.repository.store.update { it.copy(islandEnabled = true) }
+            }
             if (isSummoned) dockBloop() else summonBloop()
         }
         hub.onOverlayRefreshRequested = { updateIslandLayoutFromSettings() }
@@ -70,8 +73,15 @@ class OverlayController(
                 val shouldHide = !st.islandEnabled ||
                     (st.hideOnLockScreen && ev.device.isLocked) ||
                     (ev.device.foregroundPackage in st.privacyBlocklistPackages)
+                if (shouldHide) {
+                    iv.collapse()
+                    dismissMiniMenu()
+                }
                 iv.visibility = if (shouldHide) android.view.View.GONE else android.view.View.VISIBLE
                 iv.applyState(ev)
+                if (!st.islandEnabled && isSummoned) {
+                    dockBloop()
+                }
                 mascotView?.visibility = if (shouldHide) android.view.View.GONE else android.view.View.VISIBLE
                 mascotView?.applyState(ev)
                 if (shouldHide || !isSummoned || !ev.device.isScreenOn) {

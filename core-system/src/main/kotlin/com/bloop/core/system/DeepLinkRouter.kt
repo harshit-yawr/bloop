@@ -13,6 +13,7 @@ sealed interface BloopDeepLinkCommand {
     data class Ambient(val mode: AmbientSoundMode) : BloopDeepLinkCommand
     data class Sleep(val minutes: Int, val ambient: AmbientSoundMode?) : BloopDeepLinkCommand
     data object Summon : BloopDeepLinkCommand
+    data class Power(val enabled: Boolean?) : BloopDeepLinkCommand // null = toggle
     data class Note(val text: String) : BloopDeepLinkCommand
     data class Media(val action: String) : BloopDeepLinkCommand
 }
@@ -28,6 +29,7 @@ object DeepLinkRouter {
         "Bedtime (30m + Brown)" to "bloop://sleep?min=30&ambient=brown",
         "Start Pomodoro" to "bloop://pomodoro",
         "Toggle Bloop Pet" to "bloop://summon",
+        "Toggle Bloop ON / OFF" to "bloop://power",
         "Toggle Rain Audio" to "bloop://ambient?mode=rain",
         "Play / Pause Music" to "bloop://media?action=toggle"
     )
@@ -58,6 +60,13 @@ object DeepLinkRouter {
                 ambient = params["ambient"]?.let(::parseAmbient)
             )
             "summon" -> BloopDeepLinkCommand.Summon
+            "power" -> BloopDeepLinkCommand.Power(
+                enabled = when (params["on"]?.lowercase()) {
+                    "true", "1", "on" -> true
+                    "false", "0", "off" -> false
+                    else -> null
+                }
+            )
             "note" -> {
                 val txt = params["text"]?.trim().orEmpty()
                 if (txt.isEmpty()) null else BloopDeepLinkCommand.Note(txt.take(280))
@@ -101,6 +110,11 @@ object DeepLinkRouter {
         BloopDeepLinkCommand.Summon -> {
             hub.onSummonToggleRequested?.invoke()
             "Toggled Bloop pet"
+        }
+        is BloopDeepLinkCommand.Power -> {
+            val next = cmd.enabled ?: !hub.repository.store.current.islandEnabled
+            hub.repository.store.update { it.copy(islandEnabled = next) }
+            if (next) "Bloop turned ON" else "Bloop turned OFF"
         }
         is BloopDeepLinkCommand.Note -> {
             hub.repository.addQuickNote(cmd.text)
